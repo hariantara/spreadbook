@@ -70,6 +70,10 @@ struct AppCommands: Commands {
             Button("Next Spread") { store.selectAdjacentSpread(1) }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
             Divider()
+            Button("Deselect Photo") { store.selectedPlacementID = nil }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(store.selectedPlacementID == nil)
+            Divider()
             Button("Album Settings…") { store.showSettings = true }
                 .keyboardShortcut(",", modifiers: [.command, .shift])
         }

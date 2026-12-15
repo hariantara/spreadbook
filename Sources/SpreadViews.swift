@@ -6,6 +6,8 @@ struct SpreadEditorView: View {
     var body: some View {
         ZStack {
             Color(nsColor: .underPageBackgroundColor)
+                .contentShape(Rectangle())
+                .onTapGesture { store.selectedPlacementID = nil }
             if let spread = store.selectedSpread {
                 GeometryReader { geo in
                     let size = store.project.settings.spreadSize
@@ -58,7 +60,8 @@ struct SpreadCanvas: View {
             Rectangle()
                 .fill(Color(cgColor: s.background.cgColor))
                 .frame(width: size.width, height: size.height)
-                .onTapGesture { if interactive { store.selectedPlacementID = nil } }
+                .onTapGesture { store.selectedPlacementID = nil }
+                .allowsHitTesting(interactive)
 
             ForEach(Array(items.enumerated()), id: \.element.0.id) { index, item in
                 let (placement, frame) = item
@@ -289,6 +292,7 @@ private struct SpreadThumbCell: View {
         let scale = 80 / store.project.settings.spreadSize.height
         VStack(spacing: 4) {
             SpreadCanvas(spread: spread, scale: scale, interactive: false)
+                .allowsHitTesting(false)
                 .overlay {
                     Rectangle().strokeBorder(
                         selected || isTargeted ? Color.accentColor : Color.secondary.opacity(0.3),
