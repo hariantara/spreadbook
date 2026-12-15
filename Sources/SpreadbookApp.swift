@@ -44,7 +44,7 @@ struct AppCommands: Commands {
             Button("Save As…") { store.saveAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
             Divider()
-            Button("Export Spreads for Print…") { store.exportWithPanel() }
+            Button("Export Album…") { store.exportWithPanel() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .undoRedo) {

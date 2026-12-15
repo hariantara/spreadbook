@@ -399,3 +399,31 @@ enum PlacementGeometry {
 enum EditorTool: String {
     case select, hand
 }
+
+/// Choices in the Export window. The folder, format and quality are remembered for next time.
+struct ExportOptions {
+    var folder: URL?
+    var format: ExportFormat = .jpeg
+    var jpegQuality: Double = 0.95
+    var allSpreads = true
+    var range = ""
+    var singlePages = false
+
+    static func fromDefaults() -> ExportOptions {
+        let d = UserDefaults.standard
+        var o = ExportOptions()
+        if let path = d.string(forKey: "export.folder") { o.folder = URL(fileURLWithPath: path, isDirectory: true) }
+        if let f = d.string(forKey: "export.format").flatMap(ExportFormat.init(rawValue:)) { o.format = f }
+        if d.object(forKey: "export.quality") != nil { o.jpegQuality = d.double(forKey: "export.quality") }
+        o.singlePages = d.bool(forKey: "export.singlePages")
+        return o
+    }
+
+    func saveAsDefaults() {
+        let d = UserDefaults.standard
+        d.set(folder?.path, forKey: "export.folder")
+        d.set(format.rawValue, forKey: "export.format")
+        d.set(jpegQuality, forKey: "export.quality")
+        d.set(singlePages, forKey: "export.singlePages")
+    }
+}

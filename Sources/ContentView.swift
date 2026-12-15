@@ -51,7 +51,7 @@ struct ContentView: View {
                 Button { store.exportWithPanel() } label: {
                     Label("Export", systemImage: "square.and.arrow.up")
                 }
-                .help("Export print-ready JPEG spreads")
+                .help("Export the album for print: JPG, TIFF, PNG or PDF")
             }
         }
         .sheet(isPresented: $store.showSettings) {
@@ -59,6 +59,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $store.showNewAlbum) {
             NewAlbumView()
+        }
+        .sheet(isPresented: $store.showExport) {
+            ExportView()
         }
         .alert("Spreadbook", isPresented: Binding(
             get: { store.alertMessage != nil },

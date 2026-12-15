@@ -24,7 +24,7 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - **Resize** with handles; photos next to it adjust and keep the same spacing (hold ⇧ to resize just one). ⌥-drag moves a frame. Edges snap to margins, the fold and other photos.
 - Drag photos onto a frame to replace it, or onto empty space to add; drag inside a frame to choose the crop; zoom slider
 - Print-resolution warning (effective DPI) per photo
-- Export: one sRGB JPEG per spread at the chosen DPI with bleed (e.g. 12×12 in album → 7275×3675 px at 300 DPI)
+- Export window: choose a folder; JPG (adjustable quality), TIFF, PNG, or one PDF with a page per spread; all spreads or a range like `1, 2, 5-7`; optionally split into single pages named by page number. Files are at the chosen DPI in the album's color profile with trim included (e.g. 12×12 in album → 7275×3675 px at 300 DPI)
 - Save/Open `.spreadbook` projects, undo/redo, autosave restore
 - Runs fully offline, no server
 
@@ -56,5 +56,6 @@ Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Spreadbook.app`
 - `Sources/LayoutEngine.swift`: automatic layout (guillotine splits, crop/whitespace scoring)
 - `Sources/FrameEditing.swift`: manual resize/move with linked edges and snapping
 - `Sources/AlbumStore.swift`: app state, editing operations, undo, save/open, export
-- `Sources/Exporter.swift`: full-resolution rendering
+- `Sources/Exporter.swift`: full-resolution rendering, image and PDF writing
+- `Sources/ExportView.swift`: the Export window
 - `Sources/SpreadViews.swift`, `PhotoLibraryView.swift`, `InspectorView.swift`, `AlbumSettingsView.swift`: UI

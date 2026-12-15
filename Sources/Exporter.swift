@@ -116,17 +116,104 @@ enum Exporter {
         return ciContext.createCGImage(output, from: input.extent)
     }
 
-    static func exportSpread(_ spread: Spread, frames: [CGRect], photos: [UUID: Photo],
-                             settings: AlbumSettings, side: PageMode? = nil, to url: URL) -> Bool {
-        guard let img = render(spread, frames: frames, photos: photos, settings: settings, side: side),
-              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
-        else { return false }
-        let props: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.95,
-            kCGImagePropertyDPIWidth: settings.dpi,
-            kCGImagePropertyDPIHeight: settings.dpi,
+    /// Writes one rendered image as JPEG, TIFF or PNG, tagged with the print resolution.
+    static func write(_ img: CGImage, format: ExportFormat, quality: Double, dpi: Double, to url: URL) -> Bool {
+        let type: UTType = format == .tiff ? .tiff : format == .png ? .png : .jpeg
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else { return false }
+        var props: [CFString: Any] = [
+            kCGImagePropertyDPIWidth: dpi,
+            kCGImagePropertyDPIHeight: dpi,
         ]
+        switch format {
+        case .jpeg: props[kCGImageDestinationLossyCompressionQuality] = quality
+        case .tiff: props[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFCompression: 5] // LZW
+        default: break
+        }
         CGImageDestinationAddImage(dest, img, props as CFDictionary)
         return CGImageDestinationFinalize(dest)
+    }
+
+    static func exportSpread(_ spread: Spread, frames: [CGRect], photos: [UUID: Photo],
+                             settings: AlbumSettings, side: PageMode? = nil, to url: URL) -> Bool {
+        guard let img = render(spread, frames: frames, photos: photos, settings: settings, side: side) else { return false }
+        return write(img, format: .jpeg, quality: 0.95, dpi: settings.dpi, to: url)
+    }
+}
+
+enum ExportFormat: String, CaseIterable, Identifiable, Codable {
+    case jpeg, tiff, png, pdf
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .jpeg: "JPG"
+        case .tiff: "TIFF"
+        case .png: "PNG"
+        case .pdf: "PDF (one file)"
+        }
+    }
+    var fileExtension: String {
+        switch self {
+        case .jpeg: "jpg"
+        case .tiff: "tif"
+        case .png: "png"
+        case .pdf: "pdf"
+        }
+    }
+}
+
+/// Collects rendered pages into one PDF. Each page is the size of the printed sheet (trim included).
+/// Pages are stored JPEG-compressed, so the file stays a sensible size.
+final class PDFAlbumWriter {
+    private let context: CGContext
+    private let dpi: Double
+    private let quality: Double
+
+    init?(url: URL, dpi: Double, quality: Double, title: String) {
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let info: [CFString: Any] = [kCGPDFContextTitle: title, kCGPDFContextCreator: "Spreadbook"]
+        guard let ctx = CGContext(url as CFURL, mediaBox: &box, info as CFDictionary) else { return nil }
+        context = ctx
+        self.dpi = dpi
+        self.quality = quality
+    }
+
+    func add(_ img: CGImage) -> Bool {
+        // Re-encode as JPEG so Quartz embeds the compressed data rather than raw pixels.
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(dest),
+              let src = CGImageSourceCreateWithData(data, nil),
+              let jpeg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return false }
+        var box = CGRect(x: 0, y: 0, width: Double(img.width) / dpi * 72, height: Double(img.height) / dpi * 72)
+        context.beginPage(mediaBox: &box)
+        context.draw(jpeg, in: box)
+        context.endPage()
+        return true
+    }
+
+    func close() { context.closePDF() }
+}
+
+/// Parses a spread range such as "1, 2, 5-7" into zero-based indices. Returns nil when it can't be read.
+enum SpreadRange {
+    static func parse(_ text: String, count: Int) -> [Int]? {
+        var result = Set<Int>()
+        let parts = text.split(whereSeparator: { $0 == "," || $0 == ";" || $0 == " " }).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+        for part in parts {
+            let ends = part.split(separator: "-", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            if ends.count == 1, let n = Int(ends[0]) {
+                guard (1...count).contains(n) else { return nil }
+                result.insert(n - 1)
+            } else if ends.count == 2, let a = Int(ends[0]), let b = Int(ends[1]), a <= b {
+                guard a >= 1, b <= count else { return nil }
+                for n in a...b { result.insert(n - 1) }
+            } else {
+                return nil
+            }
+        }
+        return result.sorted()
     }
 }

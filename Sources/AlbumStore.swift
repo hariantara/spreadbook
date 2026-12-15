@@ -27,6 +27,7 @@ final class AlbumStore {
     var alertMessage: String?
     var showSettings = false
     var showNewAlbum = false
+    var showExport = false
     /// The frame being moved or resized right now (for alignment guides).
     var activeFrameIndex: Int?
 
@@ -690,42 +691,94 @@ final class AlbumStore {
             alertMessage = "There are no spreads to export yet. Import photos and use Auto Design first."
             return
         }
-        let panel = NSOpenPanel()
-        panel.message = "Choose a folder for the exported spreads"
-        panel.prompt = "Export Here"
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        if panel.runModal() == .OK, let url = panel.url { export(to: url) }
+        showExport = true
     }
 
-    func export(to folder: URL) {
+    /// One file (or PDF page) to export.
+    struct ExportJob: Sendable {
+        let spread: Spread
+        let frames: [CGRect]
+        let side: PageMode?
+        let name: String
+    }
+
+    /// The files an export will produce, in album order.
+    func exportJobs(_ options: ExportOptions) -> [ExportJob] {
+        let indices = options.allSpreads ? Array(project.spreads.indices)
+            : (SpreadRange.parse(options.range, count: project.spreads.count) ?? [])
+        var jobs: [ExportJob] = []
+        var page = 0
+        // Page numbers count every page of the album, so single-page files are named like the printed book.
+        var firstPage: [Int: Int] = [:]
+        for (i, spread) in project.spreads.enumerated() {
+            firstPage[i] = page + 1
+            page += forcedSide(spread) == nil ? 2 : 1
+        }
+        for i in indices {
+            let spread = project.spreads[i]
+            let frames = frames(for: spread)
+            let forced = forcedSide(spread)
+            if options.singlePages {
+                let sides: [PageMode] = forced.map { [$0] } ?? [.left, .right]
+                for (k, side) in sides.enumerated() {
+                    let n = (firstPage[i] ?? 1) + k
+                    jobs.append(ExportJob(spread: spread, frames: frames, side: side,
+                                          name: String(format: "Page-%03d", n)))
+                }
+            } else {
+                let name = forced == nil ? String(format: "Spread-%02d", i + 1)
+                    : String(format: "Spread-%02d-%@-page", i + 1, forced == .left ? "left" : "right")
+                jobs.append(ExportJob(spread: spread, frames: frames, side: forced, name: name))
+            }
+        }
+        return jobs
+    }
+
+    func export(_ options: ExportOptions) {
+        let jobs = exportJobs(options)
+        guard !jobs.isEmpty, let folder = options.folder else { return }
+        options.saveAsDefaults()
         let settings = project.settings
         let photos = photoIndex
-        let jobs = project.spreads.enumerated().map {
-            (index: $0.offset, spread: $0.element, frames: frames(for: $0.element), side: forcedSide($0.element))
-        }
+        let title = currentFileURL?.deletingPathExtension().lastPathComponent ?? "Album"
         exportProgress = 0
         Task {
             var failures = 0
-            for job in jobs {
-                let name = job.side == nil
-                    ? String(format: "Spread-%02d.jpg", job.index + 1)
-                    : String(format: "Spread-%02d-%@-page.jpg", job.index + 1, job.side == .left ? "left" : "right")
-                let url = folder.appendingPathComponent(name)
-                let ok = await Task.detached(priority: .userInitiated) {
-                    Exporter.exportSpread(job.spread, frames: job.frames, photos: photos, settings: settings,
-                                          side: job.side, to: url)
+            let pdfURL = folder.appendingPathComponent("\(title).pdf")
+            let pdf = options.format == .pdf
+                ? PDFAlbumWriter(url: pdfURL, dpi: settings.dpi, quality: options.jpegQuality, title: title) : nil
+            if options.format == .pdf && pdf == nil { failures = jobs.count }
+            for (n, job) in jobs.enumerated() where options.format != .pdf || pdf != nil {
+                let url = folder.appendingPathComponent("\(job.name).\(options.format.fileExtension)")
+                let image = await Task.detached(priority: .userInitiated) {
+                    Exporter.render(job.spread, frames: job.frames, photos: photos, settings: settings, side: job.side)
                 }.value
+                var ok = false
+                if let image {
+                    if let pdf {
+                        ok = pdf.add(image)
+                    } else {
+                        let format = options.format, quality = options.jpegQuality
+                        ok = await Task.detached(priority: .userInitiated) {
+                            Exporter.write(image, format: format, quality: quality, dpi: settings.dpi, to: url)
+                        }.value
+                    }
+                }
                 if !ok { failures += 1 }
-                exportProgress = Double(job.index + 1) / Double(jobs.count)
+                exportProgress = Double(n + 1) / Double(jobs.count)
             }
+            pdf?.close()
             exportProgress = nil
+            let what = options.singlePages ? "page" : "spread"
             if failures == 0 {
-                showStatus("Exported \(jobs.count) spread\(jobs.count == 1 ? "" : "s").")
-                NSWorkspace.shared.open(folder)
+                showStatus("Exported \(jobs.count) \(what)\(jobs.count == 1 ? "" : "s").")
+                if options.format == .pdf {
+                    NSWorkspace.shared.activateFileViewerSelecting([pdfURL])
+                } else {
+                    NSWorkspace.shared.open(folder)
+                }
             } else {
-                alertMessage = "\(failures) spread\(failures == 1 ? "" : "s") could not be exported."
+                alertMessage = "\(failures) \(what)\(failures == 1 ? "" : "s") could not be exported. Check that the folder can be written to."
             }
         }
     }
