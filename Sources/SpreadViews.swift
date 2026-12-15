@@ -512,6 +512,7 @@ private struct LayoutRow: View {
                             }
                         }
                         .padding(.vertical, 2)
+                        .background(HorizontalWheelScroll())
                     }
                     Button { if let step { step(1) } else { withAnimation { proxy.scrollTo(count - 1, anchor: .trailing) } } } label: {
                         Image(systemName: "chevron.right")
@@ -875,6 +876,7 @@ struct SpreadStripView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
+                .background(HorizontalWheelScroll())
             }
             .background(Color(nsColor: .windowBackgroundColor))
             .onChange(of: store.selectedSpreadID) { _, id in
