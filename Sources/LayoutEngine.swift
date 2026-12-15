@@ -31,7 +31,7 @@ enum LayoutEngine {
     /// Returns up to `limit` distinct layouts, best first. Each layout has one frame per aspect, in order.
     /// Coordinates are in inches with the origin at the spread's top-left corner.
     static func layouts(aspects: [Double], spreadSize: CGSize, margin: Double, gap: Double,
-                        avoidGutter: Bool, limit: Int = 12) -> [[CGRect]] {
+                        mode: PageMode, avoidGutter: Bool, limit: Int = 30) -> [[CGRect]] {
         let n = aspects.count
         guard n > 0 else { return [] }
         let W = Double(spreadSize.width), H = Double(spreadSize.height)
@@ -42,21 +42,34 @@ enum LayoutEngine {
         let right = CGRect(x: pageW + m, y: m, width: pageW - 2 * m, height: H - 2 * m)
 
         var all: [Candidate] = []
-        if !avoidGutter || n == 1 {
-            let penalty = avoidGutter ? 0.6 : 0
-            all += block(aspects, in: full, gap: gap).map { Candidate(frames: $0.frames, score: $0.score + penalty) }
+        func add(_ cands: [Candidate], _ penalty: Double) {
+            all += cands.map { Candidate(frames: $0.frames, score: $0.score + penalty) }
         }
-        if n == 1 {
-            all += block(aspects, in: right, gap: gap).map { Candidate(frames: $0.frames, score: $0.score + 0.05) }
-            all += block(aspects, in: left, gap: gap).map { Candidate(frames: $0.frames, score: $0.score + 0.1) }
-        } else {
-            for k in 1..<n {
-                let l = block(Array(aspects[0..<k]), in: left, gap: gap).prefix(3)
-                let r = block(Array(aspects[k...]), in: right, gap: gap).prefix(3)
-                let balance = Double(abs(k - (n - k))) * 0.12
-                for a in l {
-                    for b in r {
-                        all.append(Candidate(frames: a.frames + b.frames, score: (a.score + b.score) / 2 + balance))
+
+        switch mode {
+        case .left: add(block(aspects, in: left, gap: gap, limit: limit), 0)
+        case .right: add(block(aspects, in: right, gap: gap, limit: limit), 0)
+        case .full: add(block(aspects, in: full, gap: gap, limit: limit), 0)
+        case .both, .auto:
+            if mode == .auto && (!avoidGutter || n == 1) {
+                add(block(aspects, in: full, gap: gap), avoidGutter ? 0.6 : 0)
+            }
+            if n == 1 {
+                add(block(aspects, in: right, gap: gap), 0.05)
+                add(block(aspects, in: left, gap: gap), 0.1)
+            } else {
+                // Split the photos between the pages, keeping the split roughly balanced.
+                let ks: [Int] = n >= 6
+                    ? Array(max(1, n / 2 - 2)...min(n - 1, (n + 1) / 2 + 2))
+                    : Array(1..<n)
+                for k in ks {
+                    let l = block(Array(aspects[0..<k]), in: left, gap: gap).prefix(4)
+                    let r = block(Array(aspects[k...]), in: right, gap: gap).prefix(4)
+                    let balance = Double(abs(k - (n - k))) * 0.12
+                    for a in l {
+                        for b in r {
+                            all.append(Candidate(frames: a.frames + b.frames, score: (a.score + b.score) / 2 + balance))
+                        }
                     }
                 }
             }
@@ -78,17 +91,16 @@ enum LayoutEngine {
     }
 
     /// Lays out photos to fill a single rectangle.
-    private static func block(_ aspects: [Double], in rect: CGRect, gap: Double) -> [Candidate] {
+    private static func block(_ aspects: [Double], in rect: CGRect, gap: Double, limit: Int = 12) -> [Candidate] {
         let n = aspects.count
         guard n > 0, rect.width > 0, rect.height > 0 else { return [] }
-        let trees: [Tree]
+        var trees: [Tree]
         if n <= 6 {
             var memo: [Int: [Tree]] = [:]
             trees = allTrees(aspects, 0, n, &memo)
-        } else if n <= 12 {
-            trees = rowAndColumnTrees(aspects)
         } else {
-            trees = [gridTree(aspects, rect)]
+            trees = rowAndColumnTrees(aspects, maxPerGroup: 5)
+            trees += heroTrees(aspects)
         }
         // Each arrangement is tried filling the whole area (crops photos), fitted inside it with
         // white space around (no cropping), and halfway between the two.
@@ -113,7 +125,7 @@ enum LayoutEngine {
             }
         }
         cands.sort { $0.score < $1.score }
-        return Array(cands.prefix(12))
+        return Array(cands.prefix(limit * 2))
     }
 
     private static func allTrees(_ a: [Double], _ lo: Int, _ hi: Int, _ memo: inout [Int: [Tree]]) -> [Tree] {
@@ -144,8 +156,8 @@ enum LayoutEngine {
         return t
     }
 
-    /// All ways to cut the ordered photos into rows (or columns).
-    private static func rowAndColumnTrees(_ a: [Double]) -> [Tree] {
+    /// All ways to cut the ordered photos into rows (or columns) of at most `maxPerGroup` photos.
+    private static func rowAndColumnTrees(_ a: [Double], maxPerGroup: Int) -> [Tree] {
         let n = a.count
         var out: [Tree] = []
         for mask in 0..<(1 << (n - 1)) {
@@ -156,6 +168,7 @@ enum LayoutEngine {
                 start = i
             }
             groups.append(start..<n)
+            if groups.contains(where: { $0.count > maxPerGroup }) { continue }
             for rows in [true, false] {
                 var t: Tree?
                 for g in groups {
@@ -168,18 +181,36 @@ enum LayoutEngine {
         return out
     }
 
-    private static func gridTree(_ a: [Double], _ rect: CGRect) -> Tree {
-        let n = a.count
-        let avg = a.reduce(0, +) / Double(n)
-        let cols = max(1, Int((Double(n) * Double(rect.width / rect.height) / avg).squareRoot().rounded()))
+    /// Photos in `range` arranged in rows of `perRow` (or columns, when `rows` is false).
+    private static func gridTree(_ a: [Double], _ range: Range<Int>, perRow: Int, rows: Bool = true) -> Tree {
         var t: Tree?
-        var i = 0
-        while i < n {
-            let row = chain(a, i..<min(i + cols, n), true)
-            t = t.map { .join(false, $0, row) } ?? row
-            i += cols
+        var i = range.lowerBound
+        while i < range.upperBound {
+            let line = chain(a, i..<min(i + perRow, range.upperBound), rows)
+            t = t.map { .join(!rows, $0, line) } ?? line
+            i += perRow
         }
         return t!
+    }
+
+    /// One large photo (first or last) next to, above or below a grid of the others.
+    private static func heroTrees(_ a: [Double]) -> [Tree] {
+        let n = a.count
+        guard n >= 4 else { return [] }
+        var out: [Tree] = []
+        for perRow in 1...4 {
+            for rows in [true, false] {
+                let restAfter = gridTree(a, 1..<n, perRow: perRow, rows: rows)
+                let restBefore = gridTree(a, 0..<(n - 1), perRow: perRow, rows: rows)
+                let first: Tree = .leaf(0, a[0])
+                let last: Tree = .leaf(n - 1, a[n - 1])
+                for sideBySide in [true, false] {
+                    out.append(.join(sideBySide, first, restAfter))
+                    out.append(.join(sideBySide, restBefore, last))
+                }
+            }
+        }
+        return out
     }
 
     private static func place(_ t: Tree, in r: CGRect, gap: Double, frames: inout [CGRect]) {

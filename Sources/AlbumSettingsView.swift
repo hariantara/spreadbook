@@ -27,7 +27,7 @@ struct AlbumSettingsView: View {
                     TextField("Outer margin (inches)", value: $draft.margin, format: .number)
                     TextField("Space between photos (inches)", value: $draft.gap, format: .number)
                     Stepper("Photos per spread (Auto Design): \(draft.photosPerSpread)",
-                            value: $draft.photosPerSpread, in: 1...12)
+                            value: $draft.photosPerSpread, in: 1...Spread.maxPhotos)
                     Toggle("Keep photos off the center fold", isOn: $draft.avoidGutter)
                     ColorPicker("Background color", selection: colorBinding, supportsOpacity: false)
                 }

@@ -2,11 +2,14 @@
 
 A native macOS album designer for photographers: import photos, auto-design spreads, adjust, and export print-ready files.
 
-## Features (v0.1)
+## Features
 
 - Import photos or whole folders (JPEG, HEIC, PNG, TIFF, and RAW: CR2/CR3/NEF/ARW/RAF/DNG…), sorted by capture time
 - **Auto Design**: lays out all unused photos into spreads; photos stay off the center fold
-- Up to 12 layout options per spread (⌘L / ⇧⌘L to cycle)
+- Up to 14 photos per spread
+- **Layout gallery**: up to 30 layouts for each spread, click to apply (⌘L / ⇧⌘L to cycle)
+- **Pages**: put photos on both pages, the left or right page only, or across the whole spread
+- **Resize** with handles; photos next to it adjust and keep the same spacing (hold ⇧ to resize just one). ⌥-drag moves a frame. Edges snap to margins, the fold and other photos.
 - Drag photos onto a frame to replace it, or onto empty space to add; drag inside a frame to choose the crop; zoom slider
 - Print-resolution warning (effective DPI) per photo
 - Export: one sRGB JPEG per spread at the chosen DPI with bleed (e.g. 12×12 in album → 7275×3675 px at 300 DPI)
@@ -39,6 +42,7 @@ Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Spreadbook.app`
 ## Code map
 
 - `Sources/LayoutEngine.swift`: automatic layout (guillotine splits, crop/whitespace scoring)
+- `Sources/FrameEditing.swift`: manual resize/move with linked edges and snapping
 - `Sources/AlbumStore.swift`: app state, editing operations, undo, save/open, export
 - `Sources/Exporter.swift`: full-resolution rendering
 - `Sources/SpreadViews.swift`, `PhotoLibraryView.swift`, `InspectorView.swift`, `AlbumSettingsView.swift`: UI

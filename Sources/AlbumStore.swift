@@ -75,15 +75,28 @@ final class AlbumStore {
     func layouts(for spread: Spread) -> [[CGRect]] {
         let s = project.settings
         let aspects = spread.placements.map { photoIndex[$0.photoID]?.aspect ?? 1.5 }
-        let key = "\(aspects)|\(s.pageWidth)|\(s.pageHeight)|\(s.margin)|\(s.gap)|\(s.avoidGutter)"
+        let key = "\(aspects)|\(spread.pageMode.rawValue)|\(s.pageWidth)|\(s.pageHeight)|\(s.margin)|\(s.gap)|\(s.avoidGutter)"
         if let cached = layoutCache[key] { return cached }
         let result = LayoutEngine.layouts(aspects: aspects, spreadSize: s.spreadSize, margin: s.margin,
-                                          gap: s.gap, avoidGutter: s.avoidGutter)
+                                          gap: s.gap, mode: spread.pageMode, avoidGutter: s.avoidGutter)
         layoutCache[key] = result
         return result
     }
 
+    /// Index of the generated layout in use, or nil when the frames were edited by hand.
+    func layoutIndex(for spread: Spread) -> Int? {
+        if hasCustomFrames(spread) { return nil }
+        let count = layouts(for: spread).count
+        guard count > 0 else { return nil }
+        return ((spread.variant % count) + count) % count
+    }
+
+    func hasCustomFrames(_ spread: Spread) -> Bool {
+        spread.customFrames?.count == spread.placements.count && !spread.placements.isEmpty
+    }
+
     func frames(for spread: Spread) -> [CGRect] {
+        if hasCustomFrames(spread), let custom = spread.customFrames { return custom }
         let all = layouts(for: spread)
         guard !all.isEmpty else { return [] }
         return all[((spread.variant % all.count) + all.count) % all.count]
@@ -205,7 +218,7 @@ final class AlbumStore {
             return
         }
         let target = project.settings.photosPerSpread
-        let pattern = target <= 1 ? [1] : [target, target - 1, target + 1, target]
+        let pattern = target <= 1 ? [1] : [target, target - 1, min(target + 1, Spread.maxPhotos), target]
         var newSpreads: [Spread] = []
         var i = 0, step = 0
         while i < remaining.count {
@@ -266,7 +279,44 @@ final class AlbumStore {
         mutate { p in
             let v = p.spreads[i].variant + delta
             p.spreads[i].variant = ((v % count) + count) % count
+            p.spreads[i].customFrames = nil
         }
+    }
+
+    func chooseLayout(_ spreadID: UUID, index: Int) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+        mutate { p in
+            p.spreads[i].variant = index
+            p.spreads[i].customFrames = nil
+        }
+    }
+
+    func setPageMode(_ spreadID: UUID, _ mode: PageMode) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              project.spreads[i].pageMode != mode else { return }
+        mutate { p in
+            p.spreads[i].pageMode = mode
+            p.spreads[i].variant = 0
+            p.spreads[i].customFrames = nil
+        }
+    }
+
+    func resetCustomFrames(_ spreadID: UUID) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+        mutate { $0.spreads[i].customFrames = nil }
+    }
+
+    /// Starts a resize/move: records undo and returns the frames the edit starts from.
+    func beginFrameEdit(_ spreadID: UUID) -> [CGRect]? {
+        guard let spread = project.spreads.first(where: { $0.id == spreadID }) else { return nil }
+        pushUndo()
+        return frames(for: spread)
+    }
+
+    func setCustomFrames(_ spreadID: UUID, _ frames: [CGRect]) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              frames.count == project.spreads[i].placements.count else { return }
+        mutate(undoable: false) { $0.spreads[i].customFrames = frames }
     }
 
     func shuffleCurrent(_ delta: Int) {
@@ -278,11 +328,17 @@ final class AlbumStore {
     func addPhotos(_ photoIDs: [UUID], to spreadID: UUID) {
         guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
         let already = Set(project.spreads[i].placements.map(\.photoID))
-        let ids = photoIDs.filter { !already.contains($0) && photoIndex[$0] != nil }
+        var ids = photoIDs.filter { !already.contains($0) && photoIndex[$0] != nil }
+        let room = Spread.maxPhotos - project.spreads[i].placements.count
+        if ids.count > room {
+            showStatus("A spread can hold up to \(Spread.maxPhotos) photos.")
+            ids = Array(ids.prefix(max(room, 0)))
+        }
         guard !ids.isEmpty else { return }
         mutate { p in
             p.spreads[i].placements.append(contentsOf: ids.map { Placement(photoID: $0) })
             p.spreads[i].variant = 0
+            p.spreads[i].customFrames = nil
         }
     }
 
@@ -311,6 +367,7 @@ final class AlbumStore {
             guard let si = p.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
             p.spreads[si].placements.removeAll { $0.id == placementID }
             p.spreads[si].variant = 0
+            p.spreads[si].customFrames = nil
         }
         if selectedPlacementID == placementID { selectedPlacementID = nil }
     }
@@ -329,12 +386,18 @@ final class AlbumStore {
               let placement = project.spreads[si].placements.first(where: { $0.id == placementID }) else { return }
         let target = si + delta
         guard target >= 0 else { return }
+        if target < project.spreads.count, project.spreads[target].placements.count >= Spread.maxPhotos {
+            showStatus("That spread already has \(Spread.maxPhotos) photos.")
+            return
+        }
         mutate { p in
             p.spreads[si].placements.removeAll { $0.id == placementID }
             p.spreads[si].variant = 0
+            p.spreads[si].customFrames = nil
             if target >= p.spreads.count { p.spreads.append(Spread()) }
             p.spreads[target].placements.append(placement)
             p.spreads[target].variant = 0
+            p.spreads[target].customFrames = nil
         }
         selectedSpreadID = project.spreads[target].id
         selectedPlacementID = placementID
@@ -348,8 +411,17 @@ final class AlbumStore {
 
     func applySettings(_ settings: AlbumSettings) {
         let s = settings.sanitized()
-        guard s != project.settings else { return }
-        mutate { $0.settings = s }
+        let old = project.settings
+        guard s != old else { return }
+        let geometryChanged = s.pageWidth != old.pageWidth || s.pageHeight != old.pageHeight
+            || s.margin != old.margin || s.gap != old.gap
+        mutate { p in
+            p.settings = s
+            // Hand-edited frames were made for the old page size, so go back to generated layouts.
+            if geometryChanged {
+                for i in p.spreads.indices { p.spreads[i].customFrames = nil }
+            }
+        }
     }
 
     // MARK: - Files

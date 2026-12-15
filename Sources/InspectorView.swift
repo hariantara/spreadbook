@@ -11,13 +11,14 @@ struct InspectorView: View {
                     spreadSection(spread, index: index)
                     if let placement = store.selectedPlacement, let photo = store.photo(placement.photoID) {
                         photoSection(spread: spread, placement: placement, photo: photo)
-                    } else {
-                        tips
                     }
+                    layoutGallery(spread)
+                    tips
                 }
             }
             .padding(12)
         }
+        .defaultScrollAnchor(.top)
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
@@ -39,19 +40,17 @@ struct InspectorView: View {
     }
 
     private func spreadSection(_ spread: Spread, index: Int) -> some View {
-        let layoutCount = store.layouts(for: spread).count
-        let current = layoutCount > 0 ? ((spread.variant % layoutCount) + layoutCount) % layoutCount + 1 : 0
+        let pageMode = Binding<PageMode>(
+            get: { spread.pageMode },
+            set: { store.setPageMode(spread.id, $0) })
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Button { store.shuffleLayout(spread.id, by: -1) } label: { Image(systemName: "chevron.left") }
-                    Spacer()
-                    Text(layoutCount > 0 ? "Layout \(current) of \(layoutCount)" : "No photos")
-                        .font(.callout)
-                    Spacer()
-                    Button { store.shuffleLayout(spread.id, by: 1) } label: { Image(systemName: "chevron.right") }
+                Picker("Pages", selection: pageMode) {
+                    ForEach(PageMode.allCases) { Text($0.title).tag($0) }
                 }
-                .disabled(layoutCount < 2)
+                Text("\(spread.placements.count) of \(Spread.maxPhotos) photos")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 HStack {
                     Button("Move Left") { store.moveSpread(spread.id, by: -1) }
                         .disabled(index == 0)
@@ -64,6 +63,57 @@ struct InspectorView: View {
             }
         } label: {
             Text("Spread \(index + 1) of \(store.project.spreads.count)").font(.headline)
+        }
+    }
+
+    @ViewBuilder
+    private func layoutGallery(_ spread: Spread) -> some View {
+        let layouts = store.layouts(for: spread)
+        let current = store.layoutIndex(for: spread)
+        let size = store.project.settings.spreadSize
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                if layouts.isEmpty {
+                    Text("Add photos to this spread to see layouts.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    if current == nil {
+                        HStack {
+                            Label("Custom (edited)", systemImage: "hand.draw")
+                                .font(.caption)
+                            Spacer()
+                            Button("Reset") { store.resetCustomFrames(spread.id) }
+                                .controlSize(.small)
+                        }
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach(layouts.indices, id: \.self) { i in
+                            LayoutPreview(frames: layouts[i], spreadSize: size)
+                                .aspectRatio(size.width / size.height, contentMode: .fit)
+                                .overlay {
+                                    Rectangle().strokeBorder(
+                                        i == current ? Color.accentColor : Color.secondary.opacity(0.35),
+                                        lineWidth: i == current ? 2.5 : 1)
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture { store.chooseLayout(spread.id, index: i) }
+                                .help("Layout \(i + 1)")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack {
+                Text("Layouts").font(.headline)
+                Spacer()
+                if layouts.count > 1 {
+                    Button { store.shuffleLayout(spread.id, by: -1) } label: { Image(systemName: "chevron.left") }
+                        .buttonStyle(.borderless)
+                    Button { store.shuffleLayout(spread.id, by: 1) } label: { Image(systemName: "chevron.right") }
+                        .buttonStyle(.borderless)
+                }
+            }
         }
     }
 
@@ -137,9 +187,10 @@ struct InspectorView: View {
             Text("Tips").font(.headline)
             Group {
                 Text("• Click a photo to select it. Drag inside it to choose the crop.")
+                Text("• Drag the square handles to resize. Photos next to it adjust too; hold ⇧ to resize only this one.")
+                Text("• ⌥-drag a photo to move its frame.")
                 Text("• Drag photos from the left onto a frame to replace it, or onto empty space to add.")
-                Text("• ⌘L tries the next layout. ⌘← / ⌘→ switch spreads.")
-                Text("• Delete removes the selected photo.")
+                Text("• ⌘L tries the next layout. ⌘← / ⌘→ switch spreads. Delete removes the selected photo.")
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -150,4 +201,25 @@ struct InspectorView: View {
 
 func fmt(_ v: Double) -> String {
     v.formatted(.number.precision(.fractionLength(0...2)))
+}
+
+/// A small wireframe of a layout, used in the layout gallery.
+struct LayoutPreview: View {
+    let frames: [CGRect]
+    let spreadSize: CGSize
+
+    var body: some View {
+        Canvas { ctx, size in
+            let scale = size.width / spreadSize.width
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
+            for f in frames {
+                let r = CGRect(x: f.minX * scale, y: f.minY * scale, width: f.width * scale, height: f.height * scale)
+                ctx.fill(Path(r), with: .color(Color(white: 0.62)))
+            }
+            var fold = Path()
+            fold.move(to: CGPoint(x: size.width / 2, y: 0))
+            fold.addLine(to: CGPoint(x: size.width / 2, y: size.height))
+            ctx.stroke(fold, with: .color(.black.opacity(0.25)), lineWidth: 0.5)
+        }
+    }
 }

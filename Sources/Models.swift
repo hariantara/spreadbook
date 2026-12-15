@@ -31,11 +31,52 @@ struct Placement: Identifiable, Codable, Hashable {
     var zoom: Double = 1.0
 }
 
-struct Spread: Identifiable, Codable, Hashable {
+enum PageMode: String, Codable, CaseIterable, Identifiable {
+    case auto, both, left, right, full
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .both: return "Both Pages"
+        case .left: return "Left Page Only"
+        case .right: return "Right Page Only"
+        case .full: return "Across Spread"
+        }
+    }
+}
+
+struct Spread: Identifiable, Codable, Equatable {
+    static let maxPhotos = 14
+
     var id: UUID = UUID()
     var placements: [Placement] = []
     /// Which of the generated layouts is used for this spread.
     var variant: Int = 0
+    /// Which page(s) the photos go on.
+    var pageMode: PageMode = .auto
+    /// Frames the user resized or moved by hand (inches). Overrides the generated layout while
+    /// it has one frame per placement.
+    var customFrames: [CGRect]?
+
+    init(id: UUID = UUID(), placements: [Placement] = [], variant: Int = 0,
+         pageMode: PageMode = .auto, customFrames: [CGRect]? = nil) {
+        self.id = id
+        self.placements = placements
+        self.variant = variant
+        self.pageMode = pageMode
+        self.customFrames = customFrames
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, placements, variant, pageMode, customFrames }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        placements = try c.decodeIfPresent([Placement].self, forKey: .placements) ?? []
+        variant = try c.decodeIfPresent(Int.self, forKey: .variant) ?? 0
+        pageMode = try c.decodeIfPresent(PageMode.self, forKey: .pageMode) ?? .auto
+        customFrames = try c.decodeIfPresent([CGRect].self, forKey: .customFrames)
+    }
 }
 
 struct RGBColor: Codable, Hashable {
@@ -66,7 +107,7 @@ struct AlbumSettings: Codable, Hashable {
         s.margin = min(max(s.margin, 0), min(s.pageWidth, s.pageHeight) / 4)
         s.gap = min(max(s.gap, 0), 2)
         s.bleed = min(max(s.bleed, 0), 1)
-        s.photosPerSpread = min(max(s.photosPerSpread, 1), 12)
+        s.photosPerSpread = min(max(s.photosPerSpread, 1), Spread.maxPhotos)
         return s
     }
 }

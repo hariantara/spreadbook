@@ -17,7 +17,7 @@ struct ContentView: View {
             }
             .frame(minWidth: 520)
             InspectorView()
-                .frame(minWidth: 230, idealWidth: 260, maxWidth: 320)
+                .frame(minWidth: 250, idealWidth: 280, maxWidth: 360)
         }
         .navigationTitle(store.windowTitle)
         .toolbar {
