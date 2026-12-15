@@ -105,17 +105,20 @@ struct Spread: Identifiable, Codable, Equatable {
     /// Frames the user resized or moved by hand (inches). Overrides the generated layout while
     /// it has one frame per placement.
     var customFrames: [CGRect]?
+    /// A photo filling the whole spread behind the other photos.
+    var background: Placement?
 
     init(id: UUID = UUID(), placements: [Placement] = [], variant: Int = 0,
-         pageMode: PageMode = .auto, customFrames: [CGRect]? = nil) {
+         pageMode: PageMode = .auto, customFrames: [CGRect]? = nil, background: Placement? = nil) {
         self.id = id
         self.placements = placements
         self.variant = variant
         self.pageMode = pageMode
         self.customFrames = customFrames
+        self.background = background
     }
 
-    private enum CodingKeys: String, CodingKey { case id, placements, variant, pageMode, customFrames }
+    private enum CodingKeys: String, CodingKey { case id, placements, variant, pageMode, customFrames, background }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -124,7 +127,11 @@ struct Spread: Identifiable, Codable, Equatable {
         variant = try c.decodeIfPresent(Int.self, forKey: .variant) ?? 0
         pageMode = try c.decodeIfPresent(PageMode.self, forKey: .pageMode) ?? .auto
         customFrames = try c.decodeIfPresent([CGRect].self, forKey: .customFrames)
+        background = try c.decodeIfPresent(Placement.self, forKey: .background)
     }
+
+    /// Photos used on this spread, background included.
+    var allPhotoIDs: [UUID] { placements.map(\.photoID) + (background.map { [$0.photoID] } ?? []) }
 }
 
 struct RGBColor: Codable, Hashable {

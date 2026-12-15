@@ -2,6 +2,54 @@ import SwiftUI
 
 struct SpreadEditorView: View {
     @Environment(AlbumStore.self) private var store
+    @State private var pinchStart: CGFloat?
+    @State private var editorFrame: CGRect = .zero
+    @State private var scrollMonitor: Any?
+    @State private var clickMonitor: Any?
+    /// How far the zoomed spread may be panned each way, from the last layout.
+    @State private var panLimit: CGSize = .zero
+
+    /// A point in the editor, measured from where the spread is centered when not panned.
+    private func anchor(_ p: CGPoint) -> CGSize {
+        CGSize(width: p.x - editorFrame.width / 2, height: p.y - (editorFrame.height / 2 + 8))
+    }
+
+    /// Scrolling (two fingers on the trackpad, or the mouse wheel) pans a zoomed spread.
+    private func installScrollMonitor() {
+        guard scrollMonitor == nil else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard store.canvasZoom > 1.001, let window = event.window, window.attachedSheet == nil,
+                  let content = window.contentView else { return event }
+            let p = event.locationInWindow
+            let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
+            guard editorFrame.contains(point) else { return event }
+            let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
+            let o = store.canvasOffset, lim = panLimit
+            store.canvasOffset = CGSize(
+                width: min(max(o.width + event.scrollingDeltaX * factor, -lim.width), lim.width),
+                height: min(max(o.height + event.scrollingDeltaY * factor, -lim.height), lim.height))
+            return nil
+        }
+        // Double-click anywhere on the editor zooms in on that point; again fits the spread.
+        // Watched at the window level so clicks on photos count too (they still get selected).
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            guard event.clickCount == 2, let window = event.window, window.attachedSheet == nil,
+                  let content = window.contentView else { return event }
+            let p = event.locationInWindow
+            let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
+            guard editorFrame.contains(point), point.y > editorFrame.minY + 16, point.x > editorFrame.minX + 16,
+                  point.y < editorFrame.maxY - 40 else { return event }
+            store.toggleZoom(at: anchor(CGPoint(x: point.x - editorFrame.minX, y: point.y - editorFrame.minY)))
+            return event
+        }
+    }
+
+    private func removeScrollMonitor() {
+        if let m = scrollMonitor { NSEvent.removeMonitor(m) }
+        if let m = clickMonitor { NSEvent.removeMonitor(m) }
+        scrollMonitor = nil
+        clickMonitor = nil
+    }
 
     var body: some View {
         ZStack {
@@ -10,40 +58,83 @@ struct SpreadEditorView: View {
                 .onTapGesture { store.selectedPlacementID = nil }
             if let spread = store.selectedSpread, let index = store.selectedSpreadIndex {
                 GeometryReader { geo in
-                    let size = store.project.settings.spreadSize
-                    let scale = max(min(geo.size.width * 0.74 / size.width, (geo.size.height - 56) / size.height), 1)
-                    let spreadW = size.width * scale
-                    let mid = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                    let settings = store.project.settings
+                    let size = settings.spreadSize
+                    let fit = max(min((geo.size.width - 40) * 0.74 / size.width, (geo.size.height - 76) / size.height), 1)
+                    let zoom = store.canvasZoom
+                    let scale = fit * zoom
+                    let spreadW = size.width * scale, spreadH = size.height * scale
+                    let mid = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2 + 8)
+                    // Keep at least part of the zoomed spread on screen.
+                    let maxDX = max(0, (spreadW - geo.size.width) / 2 + 60)
+                    let maxDY = max(0, (spreadH - geo.size.height) / 2 + 60)
+                    let off = CGSize(width: min(max(store.canvasOffset.width, -maxDX), maxDX),
+                                     height: min(max(store.canvasOffset.height, -maxDY), maxDY))
+                    let center = CGPoint(x: mid.x + off.width, y: mid.y + off.height)
                     let spreads = store.project.spreads
-                    // Neighbouring spreads peek in at the sides; click one to go to it.
-                    ForEach([-1, 1], id: \.self) { offset in
-                        let j = index + offset
-                        if spreads.indices.contains(j) {
-                            SpreadCanvas(spread: spreads[j], scale: scale, interactive: false)
-                                .opacity(0.35)
-                                .contentShape(Rectangle())
-                                .onTapGesture { store.selectSpread(spreads[j].id) }
-                                .help(offset < 0 ? "Previous spread" : "Next spread")
-                                .position(x: mid.x + CGFloat(offset) * (spreadW + 36), y: mid.y)
+
+                    if zoom <= 1.001 {
+                        // Neighbouring spreads peek in at the sides; click one to go to it.
+                        ForEach([-1, 1], id: \.self) { offset in
+                            let j = index + offset
+                            if spreads.indices.contains(j) {
+                                SpreadCanvas(spread: spreads[j], scale: scale, interactive: false)
+                                    .opacity(0.35)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { store.selectSpread(spreads[j].id) }
+                                    .help(offset < 0 ? "Previous spread" : "Next spread")
+                                    .position(x: center.x + CGFloat(offset) * (spreadW + 36), y: center.y)
+                            }
                         }
-                    }
-                    if index == spreads.count - 1 {
-                        NewSpreadDropZone(afterIndex: index)
-                            .frame(width: spreadW, height: size.height * scale)
-                            .position(x: mid.x + spreadW + 36, y: mid.y)
+                        if index == spreads.count - 1 {
+                            NewSpreadDropZone(afterIndex: index)
+                                .frame(width: spreadW, height: spreadH)
+                                .position(x: center.x + spreadW + 36, y: center.y)
+                        }
                     }
                     SpreadCanvas(spread: spread, scale: scale, interactive: true)
                         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
-                        .position(mid)
-                    let spreadH = size.height * scale
-                    Ruler(length: spreadW, pointsPerInch: scale, settings: store.project.settings, vertical: false)
-                        .frame(width: spreadW, height: 16)
-                        .position(x: mid.x, y: mid.y - spreadH / 2 - 12)
-                    Ruler(length: spreadH, pointsPerInch: scale, settings: store.project.settings, vertical: true)
-                        .frame(width: 16, height: spreadH)
-                        .position(x: mid.x - spreadW / 2 - 12, y: mid.y)
+                        .position(center)
+
+                    // Rulers stay at the edges of the editor and follow zoom and scrolling.
+                    Ruler(origin: center.x - spreadW / 2, length: spreadW, pointsPerInch: scale,
+                          settings: settings, vertical: false)
+                        .frame(width: geo.size.width, height: 16)
+                        .position(x: geo.size.width / 2, y: 8)
+                    Ruler(origin: center.y - spreadH / 2, length: spreadH, pointsPerInch: scale,
+                          settings: settings, vertical: true)
+                        .frame(width: 16, height: geo.size.height - 16)
+                        .position(x: 8, y: geo.size.height / 2 + 8)
+
+                    ZoomControl()
+                        .position(x: geo.size.width - 84, y: geo.size.height - 22)
+                    BackgroundDropWell(spread: spread)
+                        .position(x: 120, y: geo.size.height - 22)
+
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .onAppear { editorFrame = geo.frame(in: .global); panLimit = CGSize(width: maxDX, height: maxDY) }
+                        .onChange(of: geo.frame(in: .global)) { _, f in editorFrame = f }
+                        .onChange(of: CGSize(width: maxDX, height: maxDY)) { _, l in
+                            panLimit = l
+                            // Keep the stored pan inside the limits, so scrolling responds straight away.
+                            let o = store.canvasOffset
+                            let c = CGSize(width: min(max(o.width, -l.width), l.width), height: min(max(o.height, -l.height), l.height))
+                            if c != o { store.canvasOffset = c }
+                        }
                 }
                 .clipped()
+                .contentShape(Rectangle())
+                // Trackpad pinch.
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            if pinchStart == nil { pinchStart = store.canvasZoom }
+                            store.setZoom((pinchStart ?? 1) * value.magnification, anchor: anchor(value.startLocation))
+                        }
+                        .onEnded { _ in pinchStart = nil })
+                .onAppear(perform: installScrollMonitor)
+                .onDisappear(perform: removeScrollMonitor)
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: "book.pages")
@@ -85,7 +176,8 @@ struct LayoutStrip: View {
             HStack(spacing: 10) {
                 Text(layouts.isEmpty
                      ? "Spread \(index + 1): add photos to see layouts"
-                     : "Spread \(index + 1): \(layouts.count) matching layouts")
+                     : "Spread \(index + 1): \(layouts.count) matching layouts"
+                        + (spread.background != nil ? " with background" : ""))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if current == nil && !layouts.isEmpty {
@@ -122,6 +214,13 @@ struct LayoutStrip: View {
                               spreadSize: size, frames: { rearranged[$0].frames },
                               choose: { store.applyRearranged(spread.id, rearranged[$0]) },
                               step: nil)
+                } else if spread.placements.count >= 3 && spread.background == nil {
+                    HStack(spacing: 8) {
+                        Text("Rearrange photos").font(.caption).foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .leading)
+                        Text("Photos can be rearranged only when the spread has both horizontal and vertical photos.")
+                            .font(.caption).foregroundStyle(.tertiary)
+                    }
                 }
             }
         }
@@ -133,6 +232,8 @@ struct LayoutStrip: View {
 
 /// A ruler along the top or left of the spread, in the album's units.
 private struct Ruler: View {
+    /// Where 0 sits along the ruler, and the spread's length, in points.
+    let origin: CGFloat
     let length: CGFloat
     let pointsPerInch: CGFloat
     let settings: AlbumSettings
@@ -140,18 +241,22 @@ private struct Ruler: View {
 
     var body: some View {
         Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.92)))
             let unit = settings.units
             let pointsPerUnit = pointsPerInch / CGFloat(unit.fromInches(1, dpi: settings.dpi))
             guard pointsPerUnit > 0 else { return }
             // Label spacing: the smallest "nice" step at least 50 points apart.
-            let steps: [CGFloat] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
+            let steps: [CGFloat] = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
             let major = steps.first { $0 * pointsPerUnit >= 50 } ?? 5000
             let minor = major / 5
-            let count = Int(length / (minor * pointsPerUnit))
-            guard count > 0 else { return }
-            for i in 0...count {
+            let minorPts = minor * pointsPerUnit
+            let extent = vertical ? size.height : size.width
+            let first = max(0, Int((-origin / minorPts).rounded(.down)))
+            let last = min(Int(length / minorPts), Int(((extent - origin) / minorPts).rounded(.up)))
+            guard first <= last else { return }
+            for i in first...last {
                 let value = CGFloat(i) * minor
-                let pos = value * pointsPerUnit
+                let pos = origin + value * pointsPerUnit
                 let isMajor = i % 5 == 0
                 let tick: CGFloat = isMajor ? 8 : 4
                 var path = Path()
@@ -164,9 +269,8 @@ private struct Ruler: View {
                 }
                 ctx.stroke(path, with: .color(.secondary), lineWidth: 0.5)
                 if isMajor {
-                    let label = Text(String(Int(value.rounded())))
-                        .font(.system(size: 8))
-                        .foregroundStyle(.secondary)
+                    let text = major < 1 ? String(format: "%.1f", value) : String(Int(value.rounded()))
+                    let label = Text(text).font(.system(size: 8)).foregroundStyle(.secondary)
                     if vertical {
                         ctx.draw(label, at: CGPoint(x: 1, y: pos + 1), anchor: .topLeading)
                     } else {
@@ -176,6 +280,65 @@ private struct Ruler: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// Drop a photo here to use it as the background of the whole spread.
+private struct BackgroundDropWell: View {
+    @Environment(AlbumStore.self) private var store
+    let spread: Spread
+    @State private var isTargeted = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "photo.on.rectangle")
+            Text(spread.background == nil ? "Drop here for background" : "Drop to change background")
+                .font(.caption)
+            if let bg = spread.background {
+                Button { store.removePlacement(spreadID: spread.id, placementID: bg.id) } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .help("Remove the background photo")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(isTargeted ? AnyShapeStyle(Color.accentColor.opacity(0.3)) : AnyShapeStyle(.regularMaterial), in: Capsule())
+        .overlay(Capsule().strokeBorder(isTargeted ? Color.accentColor : .secondary.opacity(0.4),
+                                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        .dropDestination(for: String.self) { items, _ in
+            guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
+            store.setBackground(id, on: spread.id)
+            return true
+        } isTargeted: { isTargeted = $0 }
+        .help("Drag a photo here to fill the whole spread with it; other photos sit on top")
+    }
+}
+
+/// Zoom buttons and the current zoom level, at the bottom-right of the editor.
+private struct ZoomControl: View {
+    @Environment(AlbumStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { store.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
+                .help("Zoom out (⌘−)")
+                .disabled(store.canvasZoom <= 1.001)
+            Button { store.zoomToFit() } label: {
+                Text(store.canvasZoom <= 1.001 ? "Fit" : "\(Int((store.canvasZoom * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 40)
+            }
+            .help("Fit the spread in the window (⌘0)")
+            Button { store.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
+                .help("Zoom in (⌘=). You can also double-click or pinch.")
+                .disabled(store.canvasZoom >= AlbumStore.maxZoom)
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: Capsule())
     }
 }
 
@@ -291,6 +454,13 @@ struct SpreadCanvas: View {
                 .onTapGesture { store.selectedPlacementID = nil }
                 .allowsHitTesting(interactive)
 
+            if let bg = spread.background, let photo = store.photo(bg.photoID) {
+                PlacementView(spreadID: spread.id, placement: bg, photo: photo,
+                              size: size, interactive: interactive, index: -1, scale: scale)
+                    .frame(width: size.width, height: size.height)
+                    .allowsHitTesting(interactive)
+            }
+
             ForEach(Array(items.enumerated()), id: \.element.0.id) { index, item in
                 let (placement, frame) = item
                 if let photo = store.photo(placement.photoID) {
@@ -352,7 +522,7 @@ struct SpreadCanvas: View {
                 resizeHandles(frame: frames[index], index: index, settings: s)
             }
 
-            if spread.placements.isEmpty && interactive {
+            if spread.placements.isEmpty && spread.background == nil && interactive {
                 Text("Drag photos here")
                     .foregroundStyle(.secondary)
                     .frame(width: size.width, height: size.height)
@@ -505,7 +675,7 @@ struct PlacementView: View {
                     if dragMode == nil {
                         store.selectedPlacementID = placement.id
                         // Option-drag moves the frame; a plain drag moves the photo inside it.
-                        if NSEvent.modifierFlags.contains(.option), let frames = store.beginFrameEdit(spreadID) {
+                        if index >= 0, NSEvent.modifierFlags.contains(.option), let frames = store.beginFrameEdit(spreadID) {
                             dragMode = .move(frames)
                             store.activeFrameIndex = index
                         } else {
@@ -539,11 +709,35 @@ struct PlacementView: View {
                 }
         )
         .dropDestination(for: String.self) { items, _ in
-            guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
-            store.replacePhoto(spreadID: spreadID, placementID: placement.id, with: id)
+            let ids = items.compactMap(UUID.init(uuidString:))
+            guard let id = ids.first else { return false }
+            if index < 0 {
+                // Dropping on the background adds photos in frames on top of it.
+                store.addPhotos(ids, to: spreadID)
+            } else {
+                store.replacePhoto(spreadID: spreadID, placementID: placement.id, with: id)
+            }
             return true
-        } isTargeted: { isTargeted = $0 }
+        } isTargeted: { isTargeted = index >= 0 && $0 }
         .contextMenu {
+            if index < 0 {
+                Button("Reset Crop") {
+                    store.updatePlacement(spreadID: spreadID, placementID: placement.id) {
+                        $0.focusX = 0.5; $0.focusY = 0.5; $0.zoom = 1
+                    }
+                }
+                Button("Remove Background", role: .destructive) {
+                    store.removePlacement(spreadID: spreadID, placementID: placement.id)
+                }
+            } else {
+                framedMenu
+            }
+        }
+    }
+
+    @ViewBuilder private var framedMenu: some View {
+            Button("Use as Spread Background") { store.setBackground(placement.photoID, on: spreadID) }
+            Divider()
             Button("Swap with Previous") { store.swapPlacement(spreadID: spreadID, placementID: placement.id, by: -1) }
             Button("Swap with Next") { store.swapPlacement(spreadID: spreadID, placementID: placement.id, by: 1) }
             Divider()
@@ -562,7 +756,6 @@ struct PlacementView: View {
             Button("Remove from Spread", role: .destructive) {
                 store.removePlacement(spreadID: spreadID, placementID: placement.id)
             }
-        }
     }
 }
 

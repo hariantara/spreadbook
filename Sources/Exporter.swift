@@ -45,7 +45,10 @@ enum Exporter {
         let eps: CGFloat = 0.001
         let canvasH = CGFloat(pxH)
 
-        for (placement, frame) in zip(spread.placements, frames) {
+        // The background photo first, covering the whole spread, then the framed photos on top.
+        var items = Array(zip(spread.placements, frames))
+        if let bg = spread.background { items.insert((bg, CGRect(origin: .zero, size: spreadSize)), at: 0) }
+        for (placement, frame) in items {
             guard let photo = photos[placement.photoID] else { continue }
             // Frames touching the trim line are extended over the trim, so nothing white shows after cutting.
             var f = frame.offsetBy(dx: bleedX, dy: bleedY)

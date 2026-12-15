@@ -11,6 +11,8 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - **Album Info** panel, color profile (sRGB, Adobe RGB, Display P3) and units
 - Up to 14 photos per spread
 - Layout strip above the spread: **Match photo order**, **Rearrange photos**, and **My templates** (Save as Template)
+- Canvas zoom: double-click to zoom in on a spot (double-click again to fit), pinch, ⌘= / ⌘− / ⌘0, scroll to pan
+- Spread background photo: drop a photo on "Drop here for background" (or right-click → Use as Spread Background); layouts then keep the other photos in a strip so the background shows
 - Per-photo design: crop preview, scale, angle, opacity, border (width and color), corner radius, brightness, contrast, saturation / black & white (applied in the export too)
 - Exact X / Y / W / H fields for the selected photo; alignment guides while dragging; rulers
 - Neighbouring spreads shown at the sides; drop photos after the last spread to start a new one; Spread Grid overview

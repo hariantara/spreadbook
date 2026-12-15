@@ -83,12 +83,15 @@ final class ThumbnailLoader: @unchecked Sendable {
     static let shared = ThumbnailLoader()
     private let cache = NSCache<NSString, NSImage>()
 
-    init() { cache.countLimit = 800 }
+    init() {
+        cache.countLimit = 800
+        cache.totalCostLimit = 1_200_000_000 // bytes of decoded images kept in memory
+    }
 
     /// Rounds sizes up to a few buckets so views of similar size share cached images.
     static func bucket(_ pixels: CGFloat) -> Int {
-        for b in [256, 512, 1024, 2048] where CGFloat(b) >= pixels { return b }
-        return 2048
+        for b in [256, 512, 1024, 2048, 4096] where CGFloat(b) >= pixels { return b }
+        return 4096
     }
 
     func cached(url: URL, maxPixel: Int) -> NSImage? {
@@ -103,7 +106,7 @@ final class ThumbnailLoader: @unchecked Sendable {
         }.value
         guard let cg else { return nil }
         let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        cache.setObject(img, forKey: key)
+        cache.setObject(img, forKey: key, cost: cg.width * cg.height * 4)
         return img
     }
 }

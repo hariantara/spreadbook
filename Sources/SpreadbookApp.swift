@@ -55,6 +55,15 @@ struct AppCommands: Commands {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!store.canRedo)
         }
+        CommandGroup(before: .toolbar) {
+            Button("Zoom In") { store.zoomIn() }
+                .keyboardShortcut("=")
+            Button("Zoom Out") { store.zoomOut() }
+                .keyboardShortcut("-")
+            Button("Zoom to Fit") { store.zoomToFit() }
+                .keyboardShortcut("0")
+            Divider()
+        }
         CommandMenu("Album") {
             Button("Auto Design Unused Photos") { store.autoDesign() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])

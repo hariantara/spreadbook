@@ -93,6 +93,10 @@ private struct LibraryCell: View {
             .onTapGesture(count: 2) { store.addPhotoToCurrentSpread(photo.id) }
             .contextMenu {
                 Button("Add to Current Spread") { store.addPhotoToCurrentSpread(photo.id) }
+                Button("Use as Background of Current Spread") {
+                    if let id = store.selectedSpreadID { store.setBackground(photo.id, on: id) }
+                }
+                .disabled(store.selectedSpreadID == nil)
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([photo.url]) }
                 Divider()
                 Button("Remove from Album", role: .destructive) { store.removePhotoFromLibrary(photo.id) }

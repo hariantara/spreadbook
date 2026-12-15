@@ -171,8 +171,10 @@ struct InspectorView: View {
 
     private func photoSection(spread: Spread, placement: Placement, photo: Photo) -> some View {
         let frames = store.frames(for: spread)
+        let isBackground = spread.background?.id == placement.id
         let idx = spread.placements.firstIndex { $0.id == placement.id }
-        let frame = idx.flatMap { frames.indices.contains($0) ? frames[$0] : nil }
+        let frame = isBackground ? CGRect(origin: .zero, size: store.project.settings.spreadSize)
+            : idx.flatMap { frames.indices.contains($0) ? frames[$0] : nil }
         let effectiveDPI: Int? = frame.map { f in
             let ir = PlacementGeometry.imageRect(frame: f.size, imageAspect: photo.aspect,
                                                  focusX: 0.5, focusY: 0.5, zoom: placement.zoom)
@@ -189,6 +191,9 @@ struct InspectorView: View {
                         .font(.caption)
                         .foregroundStyle(dpi < 200 ? .orange : .secondary)
                         .help(dpi < 200 ? "This photo may look soft in print. Make its frame smaller or zoom out." : "Good print resolution.")
+                }
+                if isBackground {
+                    Label("Spread background", systemImage: "photo.on.rectangle").font(.caption)
                 }
                 if let i = idx, let f = frame {
                     Divider()
@@ -245,6 +250,7 @@ struct InspectorView: View {
                 }
                 .controlSize(.small)
                 Divider()
+                if !isBackground {
                 HStack {
                     Button { store.swapPlacement(spreadID: spread.id, placementID: placement.id, by: -1) } label: {
                         Label("Swap", systemImage: "arrow.left")
@@ -263,7 +269,9 @@ struct InspectorView: View {
                     }
                     .help("Move this photo to the next spread")
                 }
-                Button("Remove from Spread", role: .destructive) {
+                Button("Use as Spread Background") { store.setBackground(placement.photoID, on: spread.id) }
+                }
+                Button(isBackground ? "Remove Background" : "Remove from Spread", role: .destructive) {
                     store.removePlacement(spreadID: spread.id, placementID: placement.id)
                 }
                 .keyboardShortcut(.delete, modifiers: [])

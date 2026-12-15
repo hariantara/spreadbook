@@ -104,6 +104,8 @@ enum LayoutEngine {
         guard n >= 3 else { return [] }
         let idx = Array(0..<n)
         let wide = idx.filter { aspects[$0] >= 1 }, tall = idx.filter { aspects[$0] < 1 }
+        // Reordering only helps when there are both horizontal and vertical photos.
+        guard !wide.isEmpty, !tall.isEmpty else { return [] }
         let halfWide = wide.count / 2
         var orders: [[Int]] = [
             idx.sorted { aspects[$0] > aspects[$1] },
@@ -136,6 +138,55 @@ enum LayoutEngine {
             round += 1
         }
         return Array(result.prefix(limit))
+    }
+
+    /// Layouts for a spread with a background photo: the photos go in a strip or band along an
+    /// edge, leaving most of the background visible.
+    static func backgroundLayouts(aspects: [Double], settings s: AlbumSettings, limit: Int = 40) -> [[CGRect]] {
+        let n = aspects.count
+        guard n > 0 else { return [] }
+        let W = Double(s.spreadSize.width), H = Double(s.spreadSize.height)
+        let pageW = W / 2
+        let cap = min(pageW, H) / 3
+        let outer = min(s.safeOuter, cap), tb = min(s.safeTopBottom, cap), inside = min(s.insideMargin, cap)
+        let innerH = H - 2 * tb
+        let pageInnerW = pageW - outer - inside
+        let gap = s.gap
+
+        var all: [Candidate] = []
+        // Many photos need bigger areas, and fewer variations keep this fast.
+        let fractions: [Double] = n <= 6 ? [0.3, 0.45, 0.6] : n <= 9 ? [0.45, 0.6] : [0.6]
+        for f in fractions {
+            let stripW = pageInnerW * f
+            let bandH = innerH * f * 0.8
+            let regions: [(CGRect, Double)] = [
+                (CGRect(x: outer, y: tb, width: stripW, height: innerH), 0),                        // left edge
+                (CGRect(x: W - outer - stripW, y: tb, width: stripW, height: innerH), 0),           // right edge
+                (CGRect(x: pageW - inside - stripW, y: tb, width: stripW, height: innerH), 0.15),   // left page, by the fold
+                (CGRect(x: outer, y: H - tb - bandH, width: W - 2 * outer, height: bandH), 0.05),   // bottom band
+                (CGRect(x: outer, y: tb, width: W - 2 * outer, height: bandH), 0.1),                // top band
+                (CGRect(x: pageW + inside, y: H - tb - bandH, width: pageInnerW, height: bandH), 0.1), // right page bottom
+            ]
+            for (rect, penalty) in (n <= 9 ? regions : Array(regions.prefix(4))) {
+                all += block(aspects, in: rect, gap: gap, limit: 3).prefix(3)
+                    .map { Candidate(frames: $0.frames, score: $0.score + penalty) }
+            }
+            // Photos split between strips on both outer edges.
+            if n >= 2 {
+                let k = n / 2
+                let l = block(Array(aspects[0..<k]), in: CGRect(x: outer, y: tb, width: stripW, height: innerH), gap: gap, limit: 2).prefix(2)
+                let r = block(Array(aspects[k...]), in: CGRect(x: W - outer - stripW, y: tb, width: stripW, height: innerH), gap: gap, limit: 2).prefix(2)
+                for a in l { for b in r { all.append(Candidate(frames: a.frames + b.frames, score: (a.score + b.score) / 2 + 0.05)) } }
+            }
+        }
+        all.sort { $0.score < $1.score }
+        var seen = Set<String>()
+        var result: [[CGRect]] = []
+        for c in all where seen.insert(frameKey(c.frames)).inserted {
+            result.append(c.frames)
+            if result.count >= limit { break }
+        }
+        return result
     }
 
     static func sameFrames(_ a: [CGRect], _ b: [CGRect]) -> Bool {

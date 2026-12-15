@@ -9,7 +9,13 @@ final class AlbumStore {
     static let fileType = UTType(filenameExtension: "spreadbook") ?? .json
 
     var project = AlbumProject() { didSet { projectChanged() } }
-    var selectedSpreadID: UUID?
+    var selectedSpreadID: UUID? {
+        didSet { if oldValue != selectedSpreadID { canvasOffset = .zero } }
+    }
+    /// Canvas zoom: 1 fits the spread in the window. Offset pans the zoomed spread (points).
+    var canvasZoom: CGFloat = 1
+    var canvasOffset: CGSize = .zero
+    static let maxZoom: CGFloat = 6
     var selectedPlacementID: UUID?
     var currentFileURL: URL?
     var isDirty = false
@@ -71,8 +77,9 @@ final class AlbumStore {
     var selectedSpread: Spread? { selectedSpreadIndex.map { project.spreads[$0] } }
 
     var selectedPlacement: Placement? {
-        guard let id = selectedPlacementID else { return nil }
-        return selectedSpread?.placements.first { $0.id == id }
+        guard let id = selectedPlacementID, let spread = selectedSpread else { return nil }
+        if let bg = spread.background, bg.id == id { return bg }
+        return spread.placements.first { $0.id == id }
     }
 
     var unusedPhotoCount: Int { project.photos.filter { (usageCount[$0.id] ?? 0) == 0 }.count }
@@ -81,9 +88,12 @@ final class AlbumStore {
         let s = project.settings
         let aspects = spread.placements.map { photoIndex[$0.photoID]?.aspect ?? 1.5 }
         let mode = effectivePageMode(spread)
-        let key = "\(aspects)|\(mode.rawValue)|\(s.layoutKey)"
+        let hasBackground = spread.background != nil
+        let key = "\(aspects)|\(mode.rawValue)|\(hasBackground)|\(s.layoutKey)"
         if let cached = layoutCache[key] { return cached }
-        let result = LayoutEngine.layouts(aspects: aspects, settings: s, mode: mode)
+        let result = hasBackground
+            ? LayoutEngine.backgroundLayouts(aspects: aspects, settings: s)
+            : LayoutEngine.layouts(aspects: aspects, settings: s, mode: mode)
         layoutCache[key] = result
         return result
     }
@@ -91,7 +101,7 @@ final class AlbumStore {
     /// Layouts that reorder the spread's photos for a better fit ("Rearrange" row).
     func rearrangedLayouts(for spread: Spread) -> [RearrangedLayout] {
         let aspects = spread.placements.map { photoIndex[$0.photoID]?.aspect ?? 1.5 }
-        guard aspects.count >= 3 else { return [] }
+        guard aspects.count >= 3, spread.background == nil else { return [] }
         let mode = effectivePageMode(spread)
         let key = "\(aspects)|\(mode.rawValue)|\(project.settings.layoutKey)"
         if let cached = rearrangedCache[key] { return cached }
@@ -115,6 +125,27 @@ final class AlbumStore {
             reordered.customFrames = layout.frames
         }
         mutate { $0.spreads[i] = reordered }
+    }
+
+    // MARK: - Canvas zoom
+
+    /// Sets the zoom, keeping the point `anchor` (measured from the editor's center) still.
+    func setZoom(_ zoom: CGFloat, anchor: CGSize = .zero) {
+        let z = min(max(zoom, 1), Self.maxZoom)
+        let f = z / canvasZoom
+        canvasOffset = CGSize(width: anchor.width - (anchor.width - canvasOffset.width) * f,
+                              height: anchor.height - (anchor.height - canvasOffset.height) * f)
+        canvasZoom = z
+        if z <= 1.001 { canvasOffset = .zero }
+    }
+
+    func zoomIn() { setZoom(canvasZoom * 1.5) }
+    func zoomOut() { setZoom(canvasZoom / 1.5) }
+    func zoomToFit() { setZoom(1) }
+
+    /// Double-click: zoom in on the clicked point, or back to fit when already zoomed.
+    func toggleZoom(at anchor: CGSize) {
+        if canvasZoom > 1.01 { zoomToFit() } else { setZoom(2.5, anchor: anchor) }
     }
 
     // MARK: - Templates and exact frame editing
@@ -169,6 +200,21 @@ final class AlbumStore {
         setCustomFrames(spreadID, updated)
     }
 
+    /// Uses a photo as the spread's background (replacing any earlier one). If the photo was
+    /// already in a frame on this spread, it moves to the background.
+    func setBackground(_ photoID: UUID, on spreadID: UUID) {
+        guard photoIndex[photoID] != nil,
+              let i = project.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+        let bg = Placement(photoID: photoID)
+        mutate { p in
+            p.spreads[i].placements.removeAll { $0.photoID == photoID }
+            p.spreads[i].background = bg
+            p.spreads[i].variant = 0
+            p.spreads[i].customFrames = nil
+        }
+        selectedPlacementID = bg.id
+    }
+
     /// Creates a new spread after the given one, holding the dropped photos.
     func createSpread(with photoIDs: [UUID], after index: Int) {
         let ids = Array(photoIDs.filter { photoIndex[$0] != nil }.prefix(Spread.maxPhotos))
@@ -213,7 +259,7 @@ final class AlbumStore {
     private func projectChanged() {
         photoIndex = Dictionary(project.photos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var counts: [UUID: Int] = [:]
-        for s in project.spreads { for p in s.placements { counts[p.photoID, default: 0] += 1 } }
+        for s in project.spreads { for id in s.allPhotoIDs { counts[id, default: 0] += 1 } }
         if counts != usageCount { usageCount = counts }
         if let id = selectedSpreadID, !project.spreads.contains(where: { $0.id == id }) {
             selectedSpreadID = nil
@@ -313,7 +359,10 @@ final class AlbumStore {
     func removePhotoFromLibrary(_ photoID: UUID) {
         mutate { p in
             p.photos.removeAll { $0.id == photoID }
-            for i in p.spreads.indices { p.spreads[i].placements.removeAll { $0.photoID == photoID } }
+            for i in p.spreads.indices {
+                p.spreads[i].placements.removeAll { $0.photoID == photoID }
+                if p.spreads[i].background?.photoID == photoID { p.spreads[i].background = nil }
+            }
         }
     }
 
@@ -435,7 +484,7 @@ final class AlbumStore {
 
     func addPhotos(_ photoIDs: [UUID], to spreadID: UUID) {
         guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
-        let already = Set(project.spreads[i].placements.map(\.photoID))
+        let already = Set(project.spreads[i].allPhotoIDs)
         var ids = photoIDs.filter { !already.contains($0) && photoIndex[$0] != nil }
         let room = Spread.maxPhotos - project.spreads[i].placements.count
         if ids.count > room {
@@ -473,6 +522,12 @@ final class AlbumStore {
     func removePlacement(spreadID: UUID, placementID: UUID) {
         mutate { p in
             guard let si = p.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+            if p.spreads[si].background?.id == placementID {
+                p.spreads[si].background = nil
+                p.spreads[si].variant = 0
+                p.spreads[si].customFrames = nil
+                return
+            }
             p.spreads[si].placements.removeAll { $0.id == placementID }
             p.spreads[si].variant = 0
             p.spreads[si].customFrames = nil
@@ -512,6 +567,13 @@ final class AlbumStore {
     }
 
     func updatePlacement(spreadID: UUID, placementID: UUID, undoable: Bool = true, _ change: (inout Placement) -> Void) {
+        if let si = project.spreads.firstIndex(where: { $0.id == spreadID }),
+           project.spreads[si].background?.id == placementID {
+            mutate(undoable: undoable) { p in
+                if var bg = p.spreads[si].background { change(&bg); p.spreads[si].background = bg }
+            }
+            return
+        }
         guard let si = project.spreads.firstIndex(where: { $0.id == spreadID }),
               let pi = project.spreads[si].placements.firstIndex(where: { $0.id == placementID }) else { return }
         mutate(undoable: undoable) { change(&$0.spreads[si].placements[pi]) }
