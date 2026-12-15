@@ -1,0 +1,482 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+@MainActor
+@Observable
+final class AlbumStore {
+    static weak var current: AlbumStore?
+    static let fileType = UTType(filenameExtension: "spreadbook") ?? .json
+
+    var project = AlbumProject() { didSet { projectChanged() } }
+    var selectedSpreadID: UUID?
+    var selectedPlacementID: UUID?
+    var currentFileURL: URL?
+    var isDirty = false
+    var isImporting = false
+    var exportProgress: Double?
+    var statusMessage: String?
+    var alertMessage: String?
+    var showSettings = false
+
+    private(set) var usageCount: [UUID: Int] = [:]
+    private(set) var canUndo = false
+    private(set) var canRedo = false
+
+    @ObservationIgnored private var photoIndex: [UUID: Photo] = [:]
+    @ObservationIgnored private var layoutCache: [String: [[CGRect]]] = [:]
+    @ObservationIgnored private var undoStack: [AlbumProject] = []
+    @ObservationIgnored private var redoStack: [AlbumProject] = []
+    @ObservationIgnored private var autosaveTask: Task<Void, Never>?
+    @ObservationIgnored private var statusTask: Task<Void, Never>?
+
+    private struct AutosaveState: Codable {
+        var project: AlbumProject
+        var filePath: String?
+        var dirty: Bool
+    }
+
+    init() {
+        AlbumStore.current = self
+        if let data = try? Data(contentsOf: Self.autosaveURL),
+           let state = try? JSONDecoder().decode(AutosaveState.self, from: data) {
+            project = state.project
+            if let path = state.filePath, FileManager.default.fileExists(atPath: path) {
+                currentFileURL = URL(fileURLWithPath: path)
+            }
+            projectChanged()
+            isDirty = state.dirty
+        }
+    }
+
+    // MARK: - Derived data
+
+    var windowTitle: String {
+        let name = currentFileURL?.deletingPathExtension().lastPathComponent ?? "Untitled Album"
+        return isDirty ? "\(name) — Edited" : name
+    }
+
+    func photo(_ id: UUID) -> Photo? { photoIndex[id] }
+
+    var selectedSpreadIndex: Int? {
+        guard let id = selectedSpreadID else { return nil }
+        return project.spreads.firstIndex { $0.id == id }
+    }
+
+    var selectedSpread: Spread? { selectedSpreadIndex.map { project.spreads[$0] } }
+
+    var selectedPlacement: Placement? {
+        guard let id = selectedPlacementID else { return nil }
+        return selectedSpread?.placements.first { $0.id == id }
+    }
+
+    var unusedPhotoCount: Int { project.photos.filter { (usageCount[$0.id] ?? 0) == 0 }.count }
+
+    func layouts(for spread: Spread) -> [[CGRect]] {
+        let s = project.settings
+        let aspects = spread.placements.map { photoIndex[$0.photoID]?.aspect ?? 1.5 }
+        let key = "\(aspects)|\(s.pageWidth)|\(s.pageHeight)|\(s.margin)|\(s.gap)|\(s.avoidGutter)"
+        if let cached = layoutCache[key] { return cached }
+        let result = LayoutEngine.layouts(aspects: aspects, spreadSize: s.spreadSize, margin: s.margin,
+                                          gap: s.gap, avoidGutter: s.avoidGutter)
+        layoutCache[key] = result
+        return result
+    }
+
+    func frames(for spread: Spread) -> [CGRect] {
+        let all = layouts(for: spread)
+        guard !all.isEmpty else { return [] }
+        return all[((spread.variant % all.count) + all.count) % all.count]
+    }
+
+    private func projectChanged() {
+        photoIndex = Dictionary(project.photos.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var counts: [UUID: Int] = [:]
+        for s in project.spreads { for p in s.placements { counts[p.photoID, default: 0] += 1 } }
+        if counts != usageCount { usageCount = counts }
+        if let id = selectedSpreadID, !project.spreads.contains(where: { $0.id == id }) {
+            selectedSpreadID = nil
+        }
+        if selectedSpreadID == nil {
+            selectedSpreadID = project.spreads.first?.id
+            selectedPlacementID = nil
+        }
+        if let pid = selectedPlacementID, selectedPlacement == nil, !project.spreads.isEmpty {
+            _ = pid
+            selectedPlacementID = nil
+        }
+        if layoutCache.count > 500 { layoutCache.removeAll() }
+        isDirty = true
+        scheduleAutosave()
+    }
+
+    // MARK: - Undo
+
+    private func mutate(undoable: Bool = true, _ body: (inout AlbumProject) -> Void) {
+        if undoable { pushUndo() }
+        body(&project)
+    }
+
+    /// Call once at the start of a continuous edit (dragging, sliders), then mutate with undoable: false.
+    func pushUndo() {
+        undoStack.append(project)
+        if undoStack.count > 100 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        updateUndoFlags()
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(project)
+        project = previous
+        updateUndoFlags()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(project)
+        project = next
+        updateUndoFlags()
+    }
+
+    private func updateUndoFlags() {
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+    }
+
+    // MARK: - Status
+
+    func showStatus(_ message: String) {
+        statusMessage = message
+        statusTask?.cancel()
+        statusTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { statusMessage = nil }
+        }
+    }
+
+    // MARK: - Import
+
+    func importWithPanel() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose photos or folders of photos"
+        panel.prompt = "Import"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.image, .folder]
+        if panel.runModal() == .OK { importPhotos(from: panel.urls) }
+    }
+
+    func importPhotos(from urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        isImporting = true
+        let existing = Set(project.photos.map(\.path))
+        Task {
+            let found = await Task.detached(priority: .userInitiated) {
+                ImageIOHelper.scanPhotos(urls: urls, skipping: existing)
+            }.value
+            isImporting = false
+            guard !found.isEmpty else {
+                showStatus("No new photos found.")
+                return
+            }
+            mutate { p in
+                p.photos.append(contentsOf: found)
+                p.photos.sort(by: Photo.chronological)
+            }
+            showStatus("Imported \(found.count) photo\(found.count == 1 ? "" : "s").")
+        }
+    }
+
+    func removePhotoFromLibrary(_ photoID: UUID) {
+        mutate { p in
+            p.photos.removeAll { $0.id == photoID }
+            for i in p.spreads.indices { p.spreads[i].placements.removeAll { $0.photoID == photoID } }
+        }
+    }
+
+    // MARK: - Auto design
+
+    func autoDesign() {
+        let remaining = project.photos.filter { (usageCount[$0.id] ?? 0) == 0 }
+        guard !remaining.isEmpty else {
+            showStatus(project.photos.isEmpty ? "Import some photos first." : "All photos are already placed.")
+            return
+        }
+        let target = project.settings.photosPerSpread
+        let pattern = target <= 1 ? [1] : [target, target - 1, target + 1, target]
+        var newSpreads: [Spread] = []
+        var i = 0, step = 0
+        while i < remaining.count {
+            var size = min(max(1, pattern[step % pattern.count]), remaining.count - i)
+            // Don't leave a single photo alone at the end when designing multi-photo spreads.
+            if target > 2, remaining.count - (i + size) == 1 { size += 1 }
+            let chunk = remaining[i..<(i + size)]
+            newSpreads.append(Spread(placements: chunk.map { Placement(photoID: $0.id) }))
+            i += size
+            step += 1
+        }
+        mutate { $0.spreads.append(contentsOf: newSpreads) }
+        selectedSpreadID = newSpreads.first?.id
+        selectedPlacementID = nil
+        showStatus("Created \(newSpreads.count) spread\(newSpreads.count == 1 ? "" : "s").")
+    }
+
+    // MARK: - Spreads
+
+    func selectSpread(_ id: UUID) {
+        if selectedSpreadID != id { selectedPlacementID = nil }
+        selectedSpreadID = id
+    }
+
+    func selectAdjacentSpread(_ delta: Int) {
+        guard !project.spreads.isEmpty else { return }
+        let idx = selectedSpreadIndex ?? 0
+        let next = min(max(idx + delta, 0), project.spreads.count - 1)
+        selectSpread(project.spreads[next].id)
+    }
+
+    func addEmptySpread() {
+        let spread = Spread()
+        let insertAt = selectedSpreadIndex.map { $0 + 1 } ?? project.spreads.count
+        mutate { $0.spreads.insert(spread, at: insertAt) }
+        selectSpread(spread.id)
+    }
+
+    func deleteSpread(_ id: UUID) {
+        let idx = project.spreads.firstIndex { $0.id == id }
+        mutate { $0.spreads.removeAll { $0.id == id } }
+        if let idx, !project.spreads.isEmpty {
+            selectSpread(project.spreads[min(idx, project.spreads.count - 1)].id)
+        }
+    }
+
+    func moveSpread(_ id: UUID, by delta: Int) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + delta
+        guard project.spreads.indices.contains(j) else { return }
+        mutate { $0.spreads.swapAt(i, j) }
+    }
+
+    func shuffleLayout(_ spreadID: UUID, by delta: Int) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+        let count = layouts(for: project.spreads[i]).count
+        guard count > 1 else { return }
+        mutate { p in
+            let v = p.spreads[i].variant + delta
+            p.spreads[i].variant = ((v % count) + count) % count
+        }
+    }
+
+    func shuffleCurrent(_ delta: Int) {
+        if let id = selectedSpreadID { shuffleLayout(id, by: delta) }
+    }
+
+    // MARK: - Placements
+
+    func addPhotos(_ photoIDs: [UUID], to spreadID: UUID) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+        let already = Set(project.spreads[i].placements.map(\.photoID))
+        let ids = photoIDs.filter { !already.contains($0) && photoIndex[$0] != nil }
+        guard !ids.isEmpty else { return }
+        mutate { p in
+            p.spreads[i].placements.append(contentsOf: ids.map { Placement(photoID: $0) })
+            p.spreads[i].variant = 0
+        }
+    }
+
+    func addPhotoToCurrentSpread(_ photoID: UUID) {
+        if selectedSpreadID == nil { addEmptySpread() }
+        if let id = selectedSpreadID { addPhotos([photoID], to: id) }
+    }
+
+    /// Puts a photo into an existing frame. If the photo is already elsewhere on the same spread, the two swap.
+    func replacePhoto(spreadID: UUID, placementID: UUID, with photoID: UUID) {
+        guard let si = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              let pi = project.spreads[si].placements.firstIndex(where: { $0.id == placementID }) else { return }
+        mutate { p in
+            let old = p.spreads[si].placements[pi].photoID
+            if let other = p.spreads[si].placements.firstIndex(where: { $0.photoID == photoID }) {
+                p.spreads[si].placements[other].photoID = old
+                p.spreads[si].placements[other].focusX = 0.5
+                p.spreads[si].placements[other].focusY = 0.5
+            }
+            p.spreads[si].placements[pi] = Placement(id: placementID, photoID: photoID)
+        }
+    }
+
+    func removePlacement(spreadID: UUID, placementID: UUID) {
+        mutate { p in
+            guard let si = p.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+            p.spreads[si].placements.removeAll { $0.id == placementID }
+            p.spreads[si].variant = 0
+        }
+        if selectedPlacementID == placementID { selectedPlacementID = nil }
+    }
+
+    func swapPlacement(spreadID: UUID, placementID: UUID, by delta: Int) {
+        guard let si = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              let pi = project.spreads[si].placements.firstIndex(where: { $0.id == placementID }) else { return }
+        let pj = pi + delta
+        guard project.spreads[si].placements.indices.contains(pj) else { return }
+        mutate { $0.spreads[si].placements.swapAt(pi, pj) }
+    }
+
+    /// Moves a photo to the previous/next spread, creating a new spread at the end if needed.
+    func movePlacement(spreadID: UUID, placementID: UUID, toSpreadOffset delta: Int) {
+        guard let si = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              let placement = project.spreads[si].placements.first(where: { $0.id == placementID }) else { return }
+        let target = si + delta
+        guard target >= 0 else { return }
+        mutate { p in
+            p.spreads[si].placements.removeAll { $0.id == placementID }
+            p.spreads[si].variant = 0
+            if target >= p.spreads.count { p.spreads.append(Spread()) }
+            p.spreads[target].placements.append(placement)
+            p.spreads[target].variant = 0
+        }
+        selectedSpreadID = project.spreads[target].id
+        selectedPlacementID = placementID
+    }
+
+    func updatePlacement(spreadID: UUID, placementID: UUID, undoable: Bool = true, _ change: (inout Placement) -> Void) {
+        guard let si = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              let pi = project.spreads[si].placements.firstIndex(where: { $0.id == placementID }) else { return }
+        mutate(undoable: undoable) { change(&$0.spreads[si].placements[pi]) }
+    }
+
+    func applySettings(_ settings: AlbumSettings) {
+        let s = settings.sanitized()
+        guard s != project.settings else { return }
+        mutate { $0.settings = s }
+    }
+
+    // MARK: - Files
+
+    func newAlbum() {
+        pushUndo()
+        project = AlbumProject(settings: project.settings)
+        currentFileURL = nil
+        selectedSpreadID = nil
+        selectedPlacementID = nil
+        isDirty = false
+    }
+
+    func save() {
+        if let url = currentFileURL { write(to: url) } else { saveAs() }
+    }
+
+    func saveAs() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [Self.fileType]
+        panel.nameFieldStringValue = (currentFileURL?.deletingPathExtension().lastPathComponent ?? "My Album") + ".spreadbook"
+        if panel.runModal() == .OK, let url = panel.url {
+            write(to: url)
+        }
+    }
+
+    private func write(to url: URL) {
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(project).write(to: url, options: .atomic)
+            currentFileURL = url
+            isDirty = false
+            writeAutosaveNow()
+            showStatus("Saved \(url.lastPathComponent).")
+        } catch {
+            alertMessage = "Couldn't save the album: \(error.localizedDescription)"
+        }
+    }
+
+    func openWithPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [Self.fileType]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url { open(url) }
+    }
+
+    func open(_ url: URL) {
+        do {
+            let loaded = try JSONDecoder().decode(AlbumProject.self, from: Data(contentsOf: url))
+            undoStack.removeAll(); redoStack.removeAll(); updateUndoFlags()
+            selectedSpreadID = nil
+            selectedPlacementID = nil
+            project = loaded
+            currentFileURL = url
+            isDirty = false
+            let missing = project.photos.filter { !FileManager.default.fileExists(atPath: $0.path) }.count
+            if missing > 0 {
+                alertMessage = "\(missing) photo\(missing == 1 ? " was" : "s were") not found at their original location. They will show a warning icon and be left out of the export."
+            }
+        } catch {
+            alertMessage = "Couldn't open the album: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Autosave
+
+    private static var autosaveURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Spreadbook", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("autosave.json")
+    }
+
+    private func scheduleAutosave() {
+        autosaveTask?.cancel()
+        autosaveTask = Task {
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { writeAutosaveNow() }
+        }
+    }
+
+    func writeAutosaveNow() {
+        let state = AutosaveState(project: project, filePath: currentFileURL?.path, dirty: isDirty)
+        if let data = try? JSONEncoder().encode(state) {
+            try? data.write(to: Self.autosaveURL, options: .atomic)
+        }
+    }
+
+    // MARK: - Export
+
+    func exportWithPanel() {
+        guard !project.spreads.isEmpty else {
+            alertMessage = "There are no spreads to export yet. Import photos and use Auto Design first."
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.message = "Choose a folder for the exported spreads"
+        panel.prompt = "Export Here"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url { export(to: url) }
+    }
+
+    func export(to folder: URL) {
+        let settings = project.settings
+        let photos = photoIndex
+        let jobs = project.spreads.enumerated().map { (index: $0.offset, spread: $0.element, frames: frames(for: $0.element)) }
+        exportProgress = 0
+        Task {
+            var failures = 0
+            for job in jobs {
+                let url = folder.appendingPathComponent(String(format: "Spread-%02d.jpg", job.index + 1))
+                let ok = await Task.detached(priority: .userInitiated) {
+                    Exporter.exportSpread(job.spread, frames: job.frames, photos: photos, settings: settings, to: url)
+                }.value
+                if !ok { failures += 1 }
+                exportProgress = Double(job.index + 1) / Double(jobs.count)
+            }
+            exportProgress = nil
+            if failures == 0 {
+                showStatus("Exported \(jobs.count) spread\(jobs.count == 1 ? "" : "s").")
+                NSWorkspace.shared.open(folder)
+            } else {
+                alertMessage = "\(failures) spread\(failures == 1 ? "" : "s") could not be exported."
+            }
+        }
+    }
+}
