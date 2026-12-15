@@ -11,6 +11,7 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - **Album Info** panel, color profile (sRGB, Adobe RGB, Display P3) and units
 - Up to 14 photos per spread
 - Layout strip above the spread: **Match photo order**, **Rearrange photos**, and **My templates** (Save as Template)
+- Per-photo design: crop preview, scale, angle, opacity, border (width and color), corner radius, brightness, contrast, saturation / black & white (applied in the export too)
 - Exact X / Y / W / H fields for the selected photo; alignment guides while dragging; rulers
 - Neighbouring spreads shown at the sides; drop photos after the last spread to start a new one; Spread Grid overview
 - Up to 60 layouts for each spread, click to apply (⌘L / ⇧⌘L to cycle)

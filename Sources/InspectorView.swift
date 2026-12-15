@@ -178,11 +178,6 @@ struct InspectorView: View {
                                                  focusX: 0.5, focusY: 0.5, zoom: placement.zoom)
             return Int(Double(photo.pixelWidth) / Double(ir.width))
         }
-        let zoom = Binding<Double>(
-            get: { placement.zoom },
-            set: { value in
-                store.updatePlacement(spreadID: spread.id, placementID: placement.id, undoable: false) { $0.zoom = value }
-            })
 
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
@@ -210,15 +205,45 @@ struct InspectorView: View {
                     }
                 }
                 Divider()
-                Text("Zoom").font(.caption).foregroundStyle(.secondary)
-                Slider(value: zoom, in: 1...3) { editing in
-                    if editing { store.pushUndo() }
+                if let f = frame {
+                    CropPreview(spreadID: spread.id, placement: placement, photo: photo, frameSize: f.size)
                 }
-                Button("Reset Crop") {
-                    store.updatePlacement(spreadID: spread.id, placementID: placement.id) {
-                        $0.focusX = 0.5; $0.focusY = 0.5; $0.zoom = 1
+                Text("Design").font(.caption.bold()).foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 4) {
+                    designSlider("Scale", spread, placement, \.zoom, 1...3) { "\(Int(($0 * 100).rounded()))%" }
+                    designSlider("Angle", spread, placement, \.angle, -45...45) { "\(Int($0.rounded()))°" }
+                    designSlider("Opacity", spread, placement, \.opacity, 0...1) { "\(Int(($0 * 100).rounded()))%" }
+                    designSlider("Border", spread, placement, \.borderWidth, 0...20) { "\(Int($0.rounded())) pt" }
+                    designSlider("Radius", spread, placement, \.cornerRadius, 0...60) { "\(Int($0.rounded())) pt" }
+                }
+                if placement.borderWidth > 0 {
+                    ColorPicker("Border color", selection: Binding(
+                        get: { Color(cgColor: placement.borderColor.cgColor) },
+                        set: { color in
+                            guard let c = NSColor(color).usingColorSpace(.sRGB) else { return }
+                            store.updatePlacement(spreadID: spread.id, placementID: placement.id) {
+                                $0.borderColor = RGBColor(r: c.redComponent, g: c.greenComponent, b: c.blueComponent)
+                            }
+                        }), supportsOpacity: false)
+                        .font(.caption)
+                }
+                Text("Tone").font(.caption.bold()).foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 4) {
+                    designSlider("Brightness", spread, placement, \.brightness, -100...100) { "\(Int($0.rounded()))" }
+                    designSlider("Contrast", spread, placement, \.contrast, -100...100) { "\(Int($0.rounded()))" }
+                    designSlider("Saturation", spread, placement, \.saturation, -100...100) { "\(Int($0.rounded()))" }
+                }
+                HStack {
+                    Button("Black & White") {
+                        store.updatePlacement(spreadID: spread.id, placementID: placement.id) {
+                            $0.saturation = $0.saturation == -100 ? 0 : -100
+                        }
+                    }
+                    Button("Reset All") {
+                        store.updatePlacement(spreadID: spread.id, placementID: placement.id) { $0 = $0.resetDesign() }
                     }
                 }
+                .controlSize(.small)
                 Divider()
                 HStack {
                     Button { store.swapPlacement(spreadID: spread.id, placementID: placement.id, by: -1) } label: {
@@ -245,6 +270,27 @@ struct InspectorView: View {
             }
         } label: {
             Text("Photo").font(.headline)
+        }
+    }
+
+    private func designSlider(_ label: String, _ spread: Spread, _ placement: Placement,
+                              _ key: WritableKeyPath<Placement, Double>, _ range: ClosedRange<Double>,
+                              format: @escaping (Double) -> String) -> some View {
+        GridRow {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Slider(value: Binding(
+                get: { placement[keyPath: key] },
+                set: { v in
+                    store.updatePlacement(spreadID: spread.id, placementID: placement.id, undoable: false) {
+                        $0[keyPath: key] = v
+                    }
+                }), in: range) { editing in
+                if editing { store.pushUndo() }
+            }
+            .controlSize(.small)
+            Text(format(placement[keyPath: key]))
+                .font(.caption.monospacedDigit())
+                .frame(width: 38, alignment: .trailing)
         }
     }
 
@@ -315,5 +361,62 @@ private struct InfoGroup: View {
             }
         }
         .font(.caption)
+    }
+}
+
+/// The whole photo with a box showing the part visible in the frame. Drag the box to change the crop.
+private struct CropPreview: View {
+    @Environment(AlbumStore.self) private var store
+    let spreadID: UUID
+    let placement: Placement
+    let photo: Photo
+    let frameSize: CGSize
+    @State private var dragStart: CGPoint?
+
+    var body: some View {
+        let ir = PlacementGeometry.imageRect(frame: frameSize, imageAspect: photo.aspect,
+                                             focusX: placement.focusX, focusY: placement.focusY, zoom: placement.zoom)
+        // Visible part of the photo, as fractions of its width and height.
+        let visW = min(frameSize.width / ir.width, 1), visH = min(frameSize.height / ir.height, 1)
+        let visX = (1 - visW) * placement.focusX, visY = (1 - visH) * placement.focusY
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            ZStack(alignment: .topLeading) {
+                ThumbnailView(url: photo.url, maxPixel: 512, contentMode: .fit)
+                    .frame(width: w, height: h)
+                    .opacity(0.45)
+                ThumbnailView(url: photo.url, maxPixel: 512, contentMode: .fit)
+                    .frame(width: w, height: h)
+                    .mask(alignment: .topLeading) {
+                        Rectangle().frame(width: visW * w, height: visH * h).offset(x: visX * w, y: visY * h)
+                    }
+                Rectangle()
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .frame(width: visW * w, height: visH * h)
+                    .offset(x: visX * w, y: visY * h)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { v in
+                        if dragStart == nil {
+                            dragStart = CGPoint(x: placement.focusX, y: placement.focusY)
+                            store.pushUndo()
+                        }
+                        guard let start = dragStart else { return }
+                        var fx = start.x, fy = start.y
+                        if visW < 0.999 { fx = min(max(start.x + v.translation.width / w / (1 - visW), 0), 1) }
+                        if visH < 0.999 { fy = min(max(start.y + v.translation.height / h / (1 - visH), 0), 1) }
+                        store.updatePlacement(spreadID: spreadID, placementID: placement.id, undoable: false) {
+                            $0.focusX = fx
+                            $0.focusY = fy
+                        }
+                    }
+                    .onEnded { _ in dragStart = nil }
+            )
+        }
+        .aspectRatio(photo.aspect, contentMode: .fit)
+        .frame(maxWidth: .infinity, maxHeight: 200)
+        .help("Drag the box to choose which part of the photo shows")
     }
 }

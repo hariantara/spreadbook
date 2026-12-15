@@ -465,15 +465,33 @@ struct PlacementView: View {
         let ir = PlacementGeometry.imageRect(frame: size, imageAspect: photo.aspect,
                                              focusX: placement.focusX, focusY: placement.focusY, zoom: placement.zoom)
         let selected = interactive && store.selectedPlacementID == placement.id
-        let pixels = max(ir.width, ir.height) * (interactive ? 2 : 1.5)
+        let k = PlacementGeometry.coverScale(frame: size, image: ir.size, angleDegrees: placement.angle)
+        let pixels = max(ir.width, ir.height) * k * (interactive ? 2 : 1.5)
+        // Border and corner radius are in points (1/72 inch); `scale` is screen points per inch.
+        let pointsToScreen = scale / 72
+        let radius = min(placement.cornerRadius * pointsToScreen, min(size.width, size.height) / 2)
+        let shape = RoundedRectangle(cornerRadius: radius)
 
         ZStack(alignment: .topLeading) {
             ThumbnailView(url: photo.url, maxPixel: ThumbnailLoader.bucket(pixels), contentMode: .fit)
+                .brightness(placement.brightnessAmount)
+                .contrast(placement.contrastAmount)
+                .saturation(placement.saturationAmount)
                 .frame(width: ir.width, height: ir.height)
                 .offset(x: ir.minX, y: ir.minY)
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .clipped()
+        .scaleEffect(k)
+        .rotationEffect(.degrees(placement.angle))
+        .frame(width: size.width, height: size.height)
+        .clipShape(shape)
+        .overlay {
+            if placement.borderWidth > 0 {
+                shape.strokeBorder(Color(cgColor: placement.borderColor.cgColor),
+                                   lineWidth: max(placement.borderWidth * pointsToScreen, 0.5))
+            }
+        }
+        .opacity(placement.opacity)
         .contentShape(Rectangle())
         .overlay {
             if selected || isTargeted {

@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import CoreImage
 
 /// Renders spreads at full print resolution (JPEG in the album's color profile, trim included).
 enum Exporter {
@@ -57,18 +58,59 @@ enum Exporter {
             let ir = PlacementGeometry.imageRect(frame: fpx.size, imageAspect: photo.aspect,
                                                  focusX: placement.focusX, focusY: placement.focusY,
                                                  zoom: placement.zoom).offsetBy(dx: fpx.minX, dy: fpx.minY)
-            let need = Int(max(ir.width, ir.height).rounded(.up))
-            guard let img = ImageIOHelper.thumbnail(url: photo.url, maxPixel: need, fullQuality: true) else { continue }
+            let k = PlacementGeometry.coverScale(frame: fpx.size, image: ir.size, angleDegrees: placement.angle)
+            let need = Int((max(ir.width, ir.height) * k).rounded(.up))
+            guard var img = ImageIOHelper.thumbnail(url: photo.url, maxPixel: need, fullQuality: true) else { continue }
+            if placement.hasToneAdjustments, let toned = applyTone(img, placement) { img = toned }
 
             // Core Graphics has its origin at the bottom-left.
             let frameCG = CGRect(x: fpx.minX, y: canvasH - fpx.maxY, width: fpx.width, height: fpx.height)
             let imgCG = CGRect(x: ir.minX, y: canvasH - ir.maxY, width: ir.width, height: ir.height)
+            let pointsToPixels = dpi / 72
+            let radius = min(CGFloat(placement.cornerRadius) * pointsToPixels, min(frameCG.width, frameCG.height) / 2)
+            let shape = CGPath(roundedRect: frameCG, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
             ctx.saveGState()
-            ctx.clip(to: frameCG)
+            ctx.setAlpha(CGFloat(placement.opacity))
+            ctx.addPath(shape)
+            ctx.clip()
+            if placement.angle != 0 || k != 1 {
+                ctx.translateBy(x: frameCG.midX, y: frameCG.midY)
+                ctx.rotate(by: -CGFloat(placement.angle) * .pi / 180) // clockwise on paper
+                ctx.scaleBy(x: k, y: k)
+                ctx.translateBy(x: -frameCG.midX, y: -frameCG.midY)
+            }
             ctx.draw(img, in: imgCG)
             ctx.restoreGState()
+
+            if placement.borderWidth > 0 {
+                let bw = CGFloat(placement.borderWidth) * pointsToPixels
+                let inset = frameCG.insetBy(dx: bw / 2, dy: bw / 2)
+                let r = max(radius - bw / 2, 0)
+                ctx.saveGState()
+                ctx.setAlpha(CGFloat(placement.opacity))
+                ctx.setStrokeColor(placement.borderColor.cgColor)
+                ctx.setLineWidth(bw)
+                ctx.addPath(CGPath(roundedRect: inset, cornerWidth: r, cornerHeight: r, transform: nil))
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
         }
         return ctx.makeImage()
+    }
+
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// Brightness, contrast and saturation, matching what the editor shows.
+    private static func applyTone(_ image: CGImage, _ p: Placement) -> CGImage? {
+        let input = CIImage(cgImage: image)
+        guard let filter = CIFilter(name: "CIColorControls") else { return nil }
+        filter.setValue(input, forKey: kCIInputImageKey)
+        filter.setValue(p.brightnessAmount, forKey: kCIInputBrightnessKey)
+        filter.setValue(p.contrastAmount, forKey: kCIInputContrastKey)
+        filter.setValue(p.saturationAmount, forKey: kCIInputSaturationKey)
+        guard let output = filter.outputImage else { return nil }
+        return ciContext.createCGImage(output, from: input.extent)
     }
 
     static func exportSpread(_ spread: Spread, frames: [CGRect], photos: [UUID: Photo],

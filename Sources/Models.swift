@@ -29,6 +29,54 @@ struct Placement: Identifiable, Codable, Hashable {
     var focusX: Double = 0.5
     var focusY: Double = 0.5
     var zoom: Double = 1.0
+    /// Rotation of the photo inside its frame, in degrees (clockwise).
+    var angle: Double = 0
+    var opacity: Double = 1
+    /// Border width and corner radius in points (1/72 inch).
+    var borderWidth: Double = 0
+    var borderColor: RGBColor = RGBColor(r: 0, g: 0, b: 0)
+    var cornerRadius: Double = 0
+    /// Tone adjustments, -100...100 (0 = unchanged). Saturation -100 is black and white.
+    var brightness: Double = 0
+    var contrast: Double = 0
+    var saturation: Double = 0
+
+    init(id: UUID = UUID(), photoID: UUID) {
+        self.id = id
+        self.photoID = photoID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, photoID, focusX, focusY, zoom, angle, opacity, borderWidth, borderColor, cornerRadius
+        case brightness, contrast, saturation
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        photoID = try c.decode(UUID.self, forKey: .photoID)
+        focusX = try c.decodeIfPresent(Double.self, forKey: .focusX) ?? 0.5
+        focusY = try c.decodeIfPresent(Double.self, forKey: .focusY) ?? 0.5
+        zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
+        angle = try c.decodeIfPresent(Double.self, forKey: .angle) ?? 0
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 1
+        borderWidth = try c.decodeIfPresent(Double.self, forKey: .borderWidth) ?? 0
+        borderColor = try c.decodeIfPresent(RGBColor.self, forKey: .borderColor) ?? RGBColor(r: 0, g: 0, b: 0)
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
+        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 0
+    }
+
+    var hasToneAdjustments: Bool { brightness != 0 || contrast != 0 || saturation != 0 }
+
+    /// Values used for both the screen (SwiftUI) and export (Core Image color controls).
+    var brightnessAmount: Double { brightness / 100 * 0.3 }
+    var contrastAmount: Double { 1 + contrast / 100 * 0.5 }
+    var saturationAmount: Double { 1 + saturation / 100 }
+
+    /// Resets crop, rotation, look and tone, keeping the photo.
+    func resetDesign() -> Placement { Placement(id: id, photoID: photoID) }
 }
 
 enum PageMode: String, Codable, CaseIterable, Identifiable {
@@ -311,6 +359,16 @@ struct AlbumProject: Codable {
 }
 
 enum PlacementGeometry {
+    /// How much a rotated photo must be enlarged so it still covers its whole frame.
+    static func coverScale(frame: CGSize, image: CGSize, angleDegrees: Double) -> CGFloat {
+        guard angleDegrees != 0, image.width > 0, image.height > 0 else { return 1 }
+        let t = abs(angleDegrees) * .pi / 180
+        let c = CGFloat(abs(cos(t))), s = CGFloat(abs(sin(t)))
+        let needW = frame.width * c + frame.height * s
+        let needH = frame.width * s + frame.height * c
+        return max(1, needW / image.width, needH / image.height)
+    }
+
     /// Where the photo sits inside its frame (frame-local coordinates, y down), filling the frame.
     static func imageRect(frame: CGSize, imageAspect: Double, focusX: Double, focusY: Double, zoom: Double) -> CGRect {
         guard frame.width > 0, frame.height > 0, imageAspect > 0 else { return CGRect(origin: .zero, size: frame) }
