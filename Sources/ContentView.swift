@@ -25,6 +25,16 @@ struct ContentView: View {
         }
         .navigationTitle(store.windowTitle)
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Picker("Tool", selection: $store.tool) {
+                    Image(systemName: "cursorarrow").help("Select tool: click and edit photos (V)")
+                        .tag(EditorTool.select)
+                    Image(systemName: "hand.raised").help("Hand tool: drag to move around or swipe to the next spread (H)")
+                        .tag(EditorTool.hand)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
             ToolbarItemGroup {
                 Button { store.importWithPanel() } label: {
                     Label("Import", systemImage: "photo.badge.plus")

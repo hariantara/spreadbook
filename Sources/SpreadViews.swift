@@ -8,6 +8,15 @@ struct SpreadEditorView: View {
     @State private var clickMonitor: Any?
     /// How far the zoomed spread may be panned each way, from the last layout.
     @State private var panLimit: CGSize = .zero
+    @State private var keyMonitor: Any?
+    @State private var swipeMonitor: Any?
+    /// Horizontal distance of a two-finger trackpad swipe in progress, when not zoomed in.
+    @State private var swipeAccumulated: CGFloat = 0
+    @State private var swipeFired = false
+    /// Live horizontal offset while dragging with the hand tool at fit, so the pages follow the hand.
+    @State private var handSwipeDX: CGFloat = 0
+    @State private var handPanStart: CGSize?
+    @State private var handDragging = false
 
     /// A point in the editor, measured from where the spread is centered when not panned.
     private func anchor(_ p: CGPoint) -> CGSize {
@@ -18,17 +27,46 @@ struct SpreadEditorView: View {
     private func installScrollMonitor() {
         guard scrollMonitor == nil else { return }
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            guard store.canvasZoom > 1.001, let window = event.window, window.attachedSheet == nil,
+            guard let window = event.window, window.attachedSheet == nil,
                   let content = window.contentView else { return event }
             let p = event.locationInWindow
             let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
             guard editorFrame.contains(point) else { return event }
+            if store.canvasZoom <= 1.001 {
+                // Not zoomed in: a sideways two-finger swipe on the trackpad goes to the next or previous spread.
+                guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return nil }
+                if event.phase.contains(.began) { swipeAccumulated = 0; swipeFired = false }
+                swipeAccumulated += event.scrollingDeltaX
+                if !swipeFired, abs(swipeAccumulated) > 90, abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) {
+                    swipeFired = true
+                    store.selectAdjacentSpread(swipeAccumulated < 0 ? 1 : -1)
+                }
+                if event.phase.contains(.ended) || event.phase.contains(.cancelled) { swipeAccumulated = 0 }
+                return nil
+            }
             let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
             let o = store.canvasOffset, lim = panLimit
             store.canvasOffset = CGSize(
                 width: min(max(o.width + event.scrollingDeltaX * factor, -lim.width), lim.width),
                 height: min(max(o.height + event.scrollingDeltaY * factor, -lim.height), lim.height))
             return nil
+        }
+        // Three-finger swipe (when macOS is set to swipe between pages with three fingers).
+        swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .swipe) { event in
+            guard let window = event.window, window.attachedSheet == nil, event.deltaX != 0 else { return event }
+            store.selectAdjacentSpread(event.deltaX > 0 ? -1 : 1)
+            return nil
+        }
+        // V and H switch tools, like other design apps (not while typing in a field).
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+                  let window = event.window, window.attachedSheet == nil,
+                  !(window.firstResponder is NSTextView) else { return event }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "v": store.tool = .select; return nil
+            case "h": store.tool = .hand; return nil
+            default: return event
+            }
         }
         // Double-click anywhere on the editor zooms in on that point; again fits the spread.
         // Watched at the window level so clicks on photos count too (they still get selected).
@@ -44,9 +82,50 @@ struct SpreadEditorView: View {
         }
     }
 
+    /// With the hand tool, a transparent layer covers the editor: dragging moves a zoomed spread,
+    /// or swipes to the next or previous spread when the spread fits the window.
+    private func handLayer(spreadCount: Int, index: Int) -> some View {
+        Color.white.opacity(0.001)
+            .onHover { inside in
+                if inside { (handDragging ? NSCursor.closedHand : NSCursor.openHand).push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { v in
+                        if !handDragging { handDragging = true; NSCursor.closedHand.set() }
+                        if store.canvasZoom > 1.001 {
+                            if handPanStart == nil { handPanStart = store.canvasOffset }
+                            let start = handPanStart ?? .zero, lim = panLimit
+                            store.canvasOffset = CGSize(
+                                width: min(max(start.width + v.translation.width, -lim.width), lim.width),
+                                height: min(max(start.height + v.translation.height, -lim.height), lim.height))
+                        } else {
+                            // Resist at the first and last spread.
+                            let dx = v.translation.width
+                            let atEnd = (dx > 0 && index == 0) || (dx < 0 && index == spreadCount - 1)
+                            handSwipeDX = atEnd ? dx / 4 : dx
+                        }
+                    }
+                    .onEnded { v in
+                        handDragging = false
+                        NSCursor.openHand.set()
+                        handPanStart = nil
+                        if store.canvasZoom <= 1.001 {
+                            let dx = v.predictedEndTranslation.width
+                            if dx < -120, index < spreadCount - 1 { store.selectAdjacentSpread(1) }
+                            else if dx > 120, index > 0 { store.selectAdjacentSpread(-1) }
+                        }
+                        withAnimation(.easeOut(duration: 0.2)) { handSwipeDX = 0 }
+                    })
+    }
+
     private func removeScrollMonitor() {
         if let m = scrollMonitor { NSEvent.removeMonitor(m) }
         if let m = clickMonitor { NSEvent.removeMonitor(m) }
+        if let m = swipeMonitor { NSEvent.removeMonitor(m) }
+        if let m = keyMonitor { NSEvent.removeMonitor(m) }
+        swipeMonitor = nil
+        keyMonitor = nil
         scrollMonitor = nil
         clickMonitor = nil
     }
@@ -70,7 +149,7 @@ struct SpreadEditorView: View {
                     let maxDY = max(0, (spreadH - geo.size.height) / 2 + 60)
                     let off = CGSize(width: min(max(store.canvasOffset.width, -maxDX), maxDX),
                                      height: min(max(store.canvasOffset.height, -maxDY), maxDY))
-                    let center = CGPoint(x: mid.x + off.width, y: mid.y + off.height)
+                    let center = CGPoint(x: mid.x + off.width + handSwipeDX, y: mid.y + off.height)
                     let spreads = store.project.spreads
 
                     if zoom <= 1.001 {
@@ -95,6 +174,10 @@ struct SpreadEditorView: View {
                     SpreadCanvas(spread: spread, scale: scale, interactive: true)
                         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
                         .position(center)
+
+                    if store.tool == .hand {
+                        handLayer(spreadCount: spreads.count, index: index)
+                    }
 
                     // Rulers stay at the edges of the editor and follow zoom and scrolling.
                     Ruler(origin: center.x - spreadW / 2, length: spreadW, pointsPerInch: scale,

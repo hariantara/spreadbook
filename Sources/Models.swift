@@ -324,10 +324,18 @@ struct SpecPreset: Codable, Identifiable, Equatable {
     var settings: AlbumSettings
 }
 
+/// Folder name under Application Support. Debug builds use their own, so testing never
+/// touches the albums of the installed app.
+enum AppDataFolder {
+    static var name: String {
+        Bundle.main.bundleIdentifier?.hasSuffix(".debug") == true ? "Spreadbook Debug" : "Spreadbook"
+    }
+}
+
 enum PresetLibrary {
     static var url: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Spreadbook", isDirectory: true)
+            .appendingPathComponent(AppDataFolder.name, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("presets.json")
     }
@@ -386,4 +394,8 @@ enum PlacementGeometry {
         w *= z; h *= z
         return CGRect(x: -(w - frame.width) * focusX, y: -(h - frame.height) * focusY, width: w, height: h)
     }
+}
+
+enum EditorTool: String {
+    case select, hand
 }

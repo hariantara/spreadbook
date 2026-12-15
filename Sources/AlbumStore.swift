@@ -16,6 +16,8 @@ final class AlbumStore {
     var canvasZoom: CGFloat = 1
     var canvasOffset: CGSize = .zero
     static let maxZoom: CGFloat = 6
+    /// Pointer tool in the editor: select and edit photos, or the hand to move around.
+    var tool: EditorTool = .select
     var selectedPlacementID: UUID?
     var currentFileURL: URL?
     var isDirty = false
@@ -661,7 +663,7 @@ final class AlbumStore {
 
     private static var autosaveURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Spreadbook", isDirectory: true)
+            .appendingPathComponent(AppDataFolder.name, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("autosave.json")
     }

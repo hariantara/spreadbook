@@ -56,6 +56,9 @@ struct AppCommands: Commands {
                 .disabled(!store.canRedo)
         }
         CommandGroup(before: .toolbar) {
+            Button("Select Tool") { store.tool = .select }
+            Button("Hand Tool") { store.tool = .hand }
+            Divider()
             Button("Zoom In") { store.zoomIn() }
                 .keyboardShortcut("=")
             Button("Zoom Out") { store.zoomOut() }
