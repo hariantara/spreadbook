@@ -28,6 +28,8 @@ final class AlbumStore {
     var showSettings = false
     var showNewAlbum = false
     var showExport = false
+    /// The bin shown in the photo library; nil shows all photos.
+    var selectedBinID: UUID?
     /// The frame being moved or resized right now (for alignment guides).
     var activeFrameIndex: Int?
 
@@ -52,6 +54,18 @@ final class AlbumStore {
 
     init() {
         AlbumStore.current = self
+        #if DEBUG
+        // Test hook: SPREADBOOK_TEST_IMPORT="/a:/b" imports each folder in turn, like dropping them one by one.
+        if let list = ProcessInfo.processInfo.environment["SPREADBOOK_TEST_IMPORT"] {
+            let folders = list.split(separator: ":").map { URL(fileURLWithPath: String($0), isDirectory: true) }
+            Task { @MainActor in
+                for f in folders {
+                    try? await Task.sleep(for: .seconds(1))
+                    importPhotos(from: [f])
+                }
+            }
+        }
+        #endif
         if let data = try? Data(contentsOf: Self.autosaveURL),
            let state = try? JSONDecoder().decode(AutosaveState.self, from: data) {
             project = state.project
@@ -347,16 +361,69 @@ final class AlbumStore {
                 ImageIOHelper.scanPhotos(urls: urls, skipping: existing)
             }.value
             isImporting = false
+            let folders = urls.filter { $0.hasDirectoryPath || (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                .map { $0.standardizedFileURL.path }
+            // Each dropped folder becomes a bin; loose files go to a bin named after their own folder.
+            func root(of photo: Photo) -> String {
+                let path = URL(fileURLWithPath: photo.path).standardizedFileURL.path
+                if let f = folders.filter({ path.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) { return f }
+                return URL(fileURLWithPath: path).deletingLastPathComponent().path
+            }
             guard !found.isEmpty else {
+                // Dropping a folder again shows its bin.
+                if let f = folders.first, let bin = project.bins.first(where: { $0.path == f }) { selectedBinID = bin.id }
                 showStatus("No new photos found.")
                 return
             }
+            var bins = project.bins
+            var tagged = found
+            var newBinID: UUID?
+            for i in tagged.indices {
+                let r = root(of: tagged[i])
+                if let bin = bins.first(where: { $0.path == r }) {
+                    tagged[i].binID = bin.id
+                } else {
+                    let base = URL(fileURLWithPath: r).lastPathComponent
+                    var name = base.isEmpty ? "Photos" : base
+                    var n = 2
+                    while bins.contains(where: { $0.name == name }) { name = "\(base) \(n)"; n += 1 }
+                    let bin = PhotoBin(name: name, path: r)
+                    bins.append(bin)
+                    tagged[i].binID = bin.id
+                }
+                if newBinID == nil { newBinID = tagged[i].binID }
+            }
             mutate { p in
-                p.photos.append(contentsOf: found)
+                p.bins = bins
+                p.photos.append(contentsOf: tagged)
                 p.photos.sort(by: Photo.chronological)
             }
-            showStatus("Imported \(found.count) photo\(found.count == 1 ? "" : "s").")
+            // Show the folder that was just added.
+            let addedBins = Set(tagged.compactMap(\.binID))
+            selectedBinID = addedBins.count == 1 ? newBinID : nil
+            let binNote = addedBins.count == 1 ? " into “\(bins.first { $0.id == newBinID }?.name ?? "")”" : " into \(addedBins.count) bins"
+            showStatus("Imported \(found.count) photo\(found.count == 1 ? "" : "s")\(binNote).")
         }
+    }
+
+    func renameBin(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let i = project.bins.firstIndex(where: { $0.id == id }) else { return }
+        mutate { p in p.bins[i].name = trimmed }
+    }
+
+    /// Removes a bin and its photos from the album (and from any spreads). Can be undone.
+    func removeBin(_ id: UUID) {
+        let ids = Set(project.photos.filter { $0.binID == id }.map(\.id))
+        mutate { p in
+            p.bins.removeAll { $0.id == id }
+            p.photos.removeAll { ids.contains($0.id) }
+            for i in p.spreads.indices {
+                p.spreads[i].placements.removeAll { ids.contains($0.photoID) }
+                if let bg = p.spreads[i].background, ids.contains(bg.photoID) { p.spreads[i].background = nil }
+            }
+        }
+        if selectedBinID == id { selectedBinID = nil }
     }
 
     func removePhotoFromLibrary(_ photoID: UUID) {

@@ -3,11 +3,14 @@ import SwiftUI
 struct PhotoLibraryView: View {
     @Environment(AlbumStore.self) private var store
     @State private var showUnusedOnly = false
+    @State private var renaming: PhotoBin?
+    @State private var newName = ""
+    @State private var removing: PhotoBin?
 
     var body: some View {
-        let photos = showUnusedOnly
-            ? store.project.photos.filter { (store.usageCount[$0.id] ?? 0) == 0 }
-            : store.project.photos
+        let bin = store.selectedBinID.flatMap { id in store.project.bins.first { $0.id == id } }
+        let inBin = bin.map { b in store.project.photos.filter { $0.binID == b.id } } ?? store.project.photos
+        let photos = showUnusedOnly ? inBin.filter { (store.usageCount[$0.id] ?? 0) == 0 } : inBin
 
         VStack(spacing: 0) {
             HStack {
@@ -31,6 +34,10 @@ struct PhotoLibraryView: View {
             .labelsHidden()
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
+
+            if !store.project.bins.isEmpty {
+                binBar
+            }
 
             Divider()
 
@@ -60,6 +67,77 @@ struct PhotoLibraryView: View {
             store.importPhotos(from: urls)
             return true
         }
+        .alert("Rename Bin", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Rename") { if let b = renaming { store.renameBin(b.id, to: newName) }; renaming = nil }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .confirmationDialog(removing.map { "Remove “\($0.name)” from the album?" } ?? "",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Remove Bin and Its Photos", role: .destructive) {
+                if let b = removing { store.removeBin(b.id) }
+                removing = nil
+            }
+        } message: {
+            Text("Its photos are taken out of the album and its spreads. The files on disk are not touched. You can undo this with ⌘Z.")
+        }
+    }
+
+    /// One chip per imported folder, plus All. The folder just added is selected after an import.
+    private var binBar: some View {
+        let counts = Dictionary(grouping: store.project.photos, by: \.binID).mapValues(\.count)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Bins").font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    BinChip(title: "All", count: store.project.photos.count, selected: store.selectedBinID == nil) {
+                        store.selectedBinID = nil
+                    }
+                    ForEach(store.project.bins) { b in
+                        BinChip(title: b.name, count: counts[b.id] ?? 0, selected: store.selectedBinID == b.id) {
+                            store.selectedBinID = b.id
+                        }
+                        .help(b.path)
+                        .contextMenu {
+                            Button("Rename…") { newName = b.name; renaming = b }
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: b.path)])
+                            }
+                            Divider()
+                            Button("Remove Bin…", role: .destructive) { removing = b }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .background(HorizontalWheelScroll())
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 8)
+    }
+}
+
+private struct BinChip: View {
+    let title: String
+    let count: Int
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: title == "All" ? "photo.stack" : "folder")
+                Text(title).lineLimit(1)
+                Text("\(count)").foregroundStyle(selected ? .white.opacity(0.8) : .secondary)
+            }
+            .font(.caption)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(selected ? Color.accentColor : Color.secondary.opacity(0.15), in: Capsule())
+            .foregroundStyle(selected ? .white : .primary)
+        }
+        .buttonStyle(.plain)
     }
 }
 

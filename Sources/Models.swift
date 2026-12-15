@@ -7,6 +7,8 @@ struct Photo: Identifiable, Codable, Hashable {
     var pixelWidth: Int
     var pixelHeight: Int
     var captureDate: Date?
+    /// The bin (imported folder) this photo belongs to.
+    var binID: UUID?
 
     var url: URL { URL(fileURLWithPath: path) }
     var fileName: String { url.lastPathComponent }
@@ -371,6 +373,28 @@ struct AlbumProject: Codable {
     var settings = AlbumSettings()
     var photos: [Photo] = []
     var spreads: [Spread] = []
+    /// One bin per imported folder, in the order they were added.
+    var bins: [PhotoBin] = []
+}
+
+extension AlbumProject {
+    private enum CodingKeys: String, CodingKey { case settings, photos, spreads, bins }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        settings = try c.decodeIfPresent(AlbumSettings.self, forKey: .settings) ?? AlbumSettings()
+        photos = try c.decodeIfPresent([Photo].self, forKey: .photos) ?? []
+        spreads = try c.decodeIfPresent([Spread].self, forKey: .spreads) ?? []
+        bins = try c.decodeIfPresent([PhotoBin].self, forKey: .bins) ?? []
+    }
+}
+
+/// A group of photos in the library, made from one imported folder.
+struct PhotoBin: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    /// The folder the photos came from.
+    var path: String
 }
 
 enum PlacementGeometry {

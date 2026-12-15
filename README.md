@@ -24,6 +24,7 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - **Resize** with handles; photos next to it adjust and keep the same spacing (hold ⇧ to resize just one). ⌥-drag moves a frame. Edges snap to margins, the fold and other photos.
 - Drag photos onto a frame to replace it, or onto empty space to add; drag inside a frame to choose the crop; zoom slider
 - Print-resolution warning (effective DPI) per photo
+- Bins: each folder you drop or import becomes a bin in the Photos panel (e.g. "Ceremony 120", "Reception 85"); click a bin to see only its photos. Right-click to rename, show in Finder, or remove
 - Export window: choose a folder; JPG (adjustable quality), TIFF, PNG, or one PDF with a page per spread; all spreads or a range like `1, 2, 5-7`; optionally split into single pages named by page number. Files are at the chosen DPI in the album's color profile with trim included (e.g. 12×12 in album → 7275×3675 px at 300 DPI)
 - Save/Open `.spreadbook` projects, undo/redo, autosave restore
 - Runs fully offline, no server
