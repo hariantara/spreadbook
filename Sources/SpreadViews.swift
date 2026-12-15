@@ -8,14 +8,42 @@ struct SpreadEditorView: View {
             Color(nsColor: .underPageBackgroundColor)
                 .contentShape(Rectangle())
                 .onTapGesture { store.selectedPlacementID = nil }
-            if let spread = store.selectedSpread {
+            if let spread = store.selectedSpread, let index = store.selectedSpreadIndex {
                 GeometryReader { geo in
                     let size = store.project.settings.spreadSize
-                    let scale = min((geo.size.width - 64) / size.width, (geo.size.height - 64) / size.height)
-                    SpreadCanvas(spread: spread, scale: max(scale, 1), interactive: true)
+                    let scale = max(min(geo.size.width * 0.74 / size.width, (geo.size.height - 56) / size.height), 1)
+                    let spreadW = size.width * scale
+                    let mid = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                    let spreads = store.project.spreads
+                    // Neighbouring spreads peek in at the sides; click one to go to it.
+                    ForEach([-1, 1], id: \.self) { offset in
+                        let j = index + offset
+                        if spreads.indices.contains(j) {
+                            SpreadCanvas(spread: spreads[j], scale: scale, interactive: false)
+                                .opacity(0.35)
+                                .contentShape(Rectangle())
+                                .onTapGesture { store.selectSpread(spreads[j].id) }
+                                .help(offset < 0 ? "Previous spread" : "Next spread")
+                                .position(x: mid.x + CGFloat(offset) * (spreadW + 36), y: mid.y)
+                        }
+                    }
+                    if index == spreads.count - 1 {
+                        NewSpreadDropZone(afterIndex: index)
+                            .frame(width: spreadW, height: size.height * scale)
+                            .position(x: mid.x + spreadW + 36, y: mid.y)
+                    }
+                    SpreadCanvas(spread: spread, scale: scale, interactive: true)
                         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        .position(mid)
+                    let spreadH = size.height * scale
+                    Ruler(length: spreadW, pointsPerInch: scale, settings: store.project.settings, vertical: false)
+                        .frame(width: spreadW, height: 16)
+                        .position(x: mid.x, y: mid.y - spreadH / 2 - 12)
+                    Ruler(length: spreadH, pointsPerInch: scale, settings: store.project.settings, vertical: true)
+                        .frame(width: 16, height: spreadH)
+                        .position(x: mid.x - spreadW / 2 - 12, y: mid.y)
                 }
+                .clipped()
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: "book.pages")
@@ -27,17 +55,217 @@ struct SpreadEditorView: View {
                         .foregroundStyle(.secondary)
                     HStack {
                         if store.project.photos.isEmpty {
+                            Button("New Album…") { store.showNewAlbum = true }
                             Button("Import Photos…") { store.importWithPanel() }
                                 .buttonStyle(.borderedProminent)
                         } else {
                             Button("Auto Design") { store.autoDesign() }
                                 .buttonStyle(.borderedProminent)
+                            Button("New Album…") { store.showNewAlbum = true }
                             Button("Add Empty Spread") { store.addEmptySpread() }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// Horizontal strip of layouts for the selected spread, shown above the editor.
+struct LayoutStrip: View {
+    @Environment(AlbumStore.self) private var store
+    let spread: Spread
+    let index: Int
+
+    var body: some View {
+        let layouts = store.layouts(for: spread)
+        let current = store.layoutIndex(for: spread)
+        let size = store.project.settings.spreadSize
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text(layouts.isEmpty
+                     ? "Spread \(index + 1): add photos to see layouts"
+                     : "Spread \(index + 1): \(layouts.count) matching layouts")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if current == nil && !layouts.isEmpty {
+                    Label("Custom (edited)", systemImage: "hand.draw").font(.caption)
+                    Button("Reset") { store.resetCustomFrames(spread.id) }
+                        .controlSize(.small)
+                }
+                Spacer()
+                if !spread.placements.isEmpty {
+                    Button("Save as Template") { store.saveAsTemplate(spread) }
+                        .controlSize(.small)
+                        .help("Save this arrangement to reuse on other spreads with \(spread.placements.count) photos")
+                }
+            }
+            if !layouts.isEmpty {
+                LayoutRow(title: "Match photo order", count: layouts.count, selected: current,
+                          spreadSize: size, frames: { layouts[$0] },
+                          choose: { store.chooseLayout(spread.id, index: $0) },
+                          step: { store.shuffleLayout(spread.id, by: $0) })
+                let mine = store.templates(forPhotoCount: spread.placements.count)
+                if !mine.isEmpty {
+                    let applied = mine.firstIndex { t in
+                        spread.customFrames.map { LayoutEngine.sameFrames(t.frames(for: size), $0) } ?? false
+                    }
+                    LayoutRow(title: "My templates", count: mine.count, selected: applied,
+                              spreadSize: size, frames: { mine[$0].frames(for: size) },
+                              choose: { store.applyTemplate(spread.id, mine[$0]) },
+                              step: nil,
+                              remove: { store.deleteTemplate(mine[$0].id) })
+                }
+                let rearranged = store.rearrangedLayouts(for: spread)
+                if !rearranged.isEmpty {
+                    LayoutRow(title: "Rearrange photos", count: rearranged.count, selected: nil,
+                              spreadSize: size, frames: { rearranged[$0].frames },
+                              choose: { store.applyRearranged(spread.id, rearranged[$0]) },
+                              step: nil)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// A ruler along the top or left of the spread, in the album's units.
+private struct Ruler: View {
+    let length: CGFloat
+    let pointsPerInch: CGFloat
+    let settings: AlbumSettings
+    let vertical: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let unit = settings.units
+            let pointsPerUnit = pointsPerInch / CGFloat(unit.fromInches(1, dpi: settings.dpi))
+            guard pointsPerUnit > 0 else { return }
+            // Label spacing: the smallest "nice" step at least 50 points apart.
+            let steps: [CGFloat] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
+            let major = steps.first { $0 * pointsPerUnit >= 50 } ?? 5000
+            let minor = major / 5
+            let count = Int(length / (minor * pointsPerUnit))
+            guard count > 0 else { return }
+            for i in 0...count {
+                let value = CGFloat(i) * minor
+                let pos = value * pointsPerUnit
+                let isMajor = i % 5 == 0
+                let tick: CGFloat = isMajor ? 8 : 4
+                var path = Path()
+                if vertical {
+                    path.move(to: CGPoint(x: size.width, y: pos))
+                    path.addLine(to: CGPoint(x: size.width - tick, y: pos))
+                } else {
+                    path.move(to: CGPoint(x: pos, y: size.height))
+                    path.addLine(to: CGPoint(x: pos, y: size.height - tick))
+                }
+                ctx.stroke(path, with: .color(.secondary), lineWidth: 0.5)
+                if isMajor {
+                    let label = Text(String(Int(value.rounded())))
+                        .font(.system(size: 8))
+                        .foregroundStyle(.secondary)
+                    if vertical {
+                        ctx.draw(label, at: CGPoint(x: 1, y: pos + 1), anchor: .topLeading)
+                    } else {
+                        ctx.draw(label, at: CGPoint(x: pos + 2, y: 0), anchor: .topLeading)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Placeholder after the last spread: drop photos here to start a new spread.
+private struct NewSpreadDropZone: View {
+    @Environment(AlbumStore.self) private var store
+    let afterIndex: Int
+    @State private var isTargeted = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 4)
+            .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+            .foregroundStyle(isTargeted ? Color.accentColor : Color.secondary.opacity(0.6))
+            .background(Color.secondary.opacity(isTargeted ? 0.15 : 0.08))
+            .overlay(alignment: .leading) {
+                VStack(spacing: 8) {
+                    Image(systemName: "photo.badge.plus").font(.largeTitle)
+                    Text("Drop photos here\nfor a new spread").multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.leading, 24)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { store.addEmptySpread() }
+            .dropDestination(for: String.self) { items, _ in
+                let ids = items.compactMap(UUID.init(uuidString:))
+                guard !ids.isEmpty else { return false }
+                store.createSpread(with: ids, after: afterIndex)
+                return true
+            } isTargeted: { isTargeted = $0 }
+    }
+}
+
+/// One row of layout thumbnails with a title and arrows.
+private struct LayoutRow: View {
+    let title: String
+    let count: Int
+    let selected: Int?
+    let spreadSize: CGSize
+    let frames: (Int) -> [CGRect]
+    let choose: (Int) -> Void
+    let step: ((Int) -> Void)?
+    var remove: ((Int) -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 70, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollViewReader { proxy in
+                HStack(spacing: 4) {
+                    Button { if let step { step(-1) } else { withAnimation { proxy.scrollTo(0, anchor: .leading) } } } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .buttonStyle(.borderless)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 8) {
+                            ForEach(0..<count, id: \.self) { i in
+                                LayoutPreview(frames: frames(i), spreadSize: spreadSize)
+                                    .frame(width: 54 * spreadSize.width / spreadSize.height, height: 54)
+                                    .overlay {
+                                        Rectangle().strokeBorder(
+                                            i == selected ? Color.accentColor : Color.secondary.opacity(0.35),
+                                            lineWidth: i == selected ? 2.5 : 1)
+                                    }
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { choose(i) }
+                                    .contextMenu {
+                                        if let remove {
+                                            Button("Delete Template", role: .destructive) { remove(i) }
+                                        }
+                                    }
+                                    .id(i)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    Button { if let step { step(1) } else { withAnimation { proxy.scrollTo(count - 1, anchor: .trailing) } } } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .onChange(of: selected) { _, i in
+                    if let i { withAnimation { proxy.scrollTo(i, anchor: .center) } }
+                }
+            }
+        }
+        .frame(height: 60)
     }
 }
 
@@ -75,6 +303,42 @@ struct SpreadCanvas: View {
             }
             .allowsHitTesting(interactive)
 
+            // Inside of the cover, next to a single first/last page
+            if let side = store.forcedSide(spread) {
+                ZStack {
+                    Rectangle().fill(Color(white: 0.55))
+                    if interactive {
+                        Text("Inside cover").font(.callout).foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                .frame(width: size.width / 2, height: size.height)
+                .position(x: side == .right ? size.width / 4 : size.width * 3 / 4, y: size.height / 2)
+                .allowsHitTesting(false)
+            }
+
+            // Safe zone guides
+            if interactive {
+                SafeZoneGuides(settings: s, scale: scale)
+                    .allowsHitTesting(false)
+            }
+
+            // Alignment guides while moving or resizing a frame
+            if interactive, let active = store.activeFrameIndex {
+                let lines = FrameEditing.alignmentLines(frames, index: active, settings: s)
+                Path { p in
+                    for x in lines.xs {
+                        p.move(to: CGPoint(x: x * scale, y: 0))
+                        p.addLine(to: CGPoint(x: x * scale, y: size.height))
+                    }
+                    for y in lines.ys {
+                        p.move(to: CGPoint(x: 0, y: y * scale))
+                        p.addLine(to: CGPoint(x: size.width, y: y * scale))
+                    }
+                }
+                .stroke(Color.blue.opacity(0.85), lineWidth: 1)
+                .allowsHitTesting(false)
+            }
+
             // Center fold
             Rectangle()
                 .fill(Color.black.opacity(interactive ? 0.18 : 0.1))
@@ -107,6 +371,29 @@ struct SpreadCanvas: View {
     }
 }
 
+/// Dashed outlines of the area inside the safe zone on each page.
+private struct SafeZoneGuides: View {
+    let settings: AlbumSettings
+    let scale: CGFloat
+
+    var body: some View {
+        let s = settings
+        let pageW = s.pageWidth, h = s.pageHeight
+        let rects = [
+            CGRect(x: s.safeOuter, y: s.safeTopBottom,
+                   width: pageW - s.safeOuter - s.insideMargin, height: h - 2 * s.safeTopBottom),
+            CGRect(x: pageW + s.insideMargin, y: s.safeTopBottom,
+                   width: pageW - s.safeOuter - s.insideMargin, height: h - 2 * s.safeTopBottom),
+        ]
+        Path { path in
+            for r in rects where r.width > 0 && r.height > 0 {
+                path.addRect(CGRect(x: r.minX * scale, y: r.minY * scale, width: r.width * scale, height: r.height * scale))
+            }
+        }
+        .stroke(Color.accentColor.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+    }
+}
+
 extension SpreadCanvas {
     private static let handles: [(FrameEdges, UnitPoint)] = [
         ([.left, .top], .topLeading), (.top, .top), ([.right, .top], .topTrailing),
@@ -131,7 +418,10 @@ extension SpreadCanvas {
                 .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
-                            if resizeStart == nil { resizeStart = store.beginFrameEdit(spread.id) }
+                            if resizeStart == nil {
+                                resizeStart = store.beginFrameEdit(spread.id)
+                                store.activeFrameIndex = index
+                            }
                             guard let start = resizeStart else { return }
                             // Hold Shift to resize only this photo.
                             let linked = !NSEvent.modifierFlags.contains(.shift)
@@ -142,7 +432,10 @@ extension SpreadCanvas {
                                 store.setCustomFrames(spread.id, updated)
                             }
                         }
-                        .onEnded { _ in resizeStart = nil }
+                        .onEnded { _ in
+                            resizeStart = nil
+                            store.activeFrameIndex = nil
+                        }
                 )
         }
     }
@@ -196,6 +489,7 @@ struct PlacementView: View {
                         // Option-drag moves the frame; a plain drag moves the photo inside it.
                         if NSEvent.modifierFlags.contains(.option), let frames = store.beginFrameEdit(spreadID) {
                             dragMode = .move(frames)
+                            store.activeFrameIndex = index
                         } else {
                             store.pushUndo()
                             dragMode = .crop(CGPoint(x: placement.focusX, y: placement.focusY))
@@ -221,7 +515,10 @@ struct PlacementView: View {
                         break
                     }
                 }
-                .onEnded { _ in dragMode = nil }
+                .onEnded { _ in
+                    dragMode = nil
+                    store.activeFrameIndex = nil
+                }
         )
         .dropDestination(for: String.self) { items, _ in
             guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }

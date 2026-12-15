@@ -5,6 +5,11 @@ import CoreGraphics
 /// Photos are arranged by recursively splitting the area side-by-side or stacked
 /// (a "guillotine" layout), keeping photo order. Each candidate is scored by how much
 /// the photos must be cropped and how uneven the sizes are; lower is better.
+struct RearrangedLayout {
+    let order: [Int]
+    let frames: [CGRect]
+}
+
 enum LayoutEngine {
     struct Candidate {
         var frames: [CGRect]
@@ -30,16 +35,17 @@ enum LayoutEngine {
 
     /// Returns up to `limit` distinct layouts, best first. Each layout has one frame per aspect, in order.
     /// Coordinates are in inches with the origin at the spread's top-left corner.
-    static func layouts(aspects: [Double], spreadSize: CGSize, margin: Double, gap: Double,
-                        mode: PageMode, avoidGutter: Bool, limit: Int = 30) -> [[CGRect]] {
+    static func layouts(aspects: [Double], settings s: AlbumSettings, mode: PageMode, limit: Int = 60) -> [[CGRect]] {
         let n = aspects.count
         guard n > 0 else { return [] }
-        let W = Double(spreadSize.width), H = Double(spreadSize.height)
-        let m = min(margin, min(W / 2, H) / 4)
+        let W = Double(s.spreadSize.width), H = Double(s.spreadSize.height)
         let pageW = W / 2
-        let full = CGRect(x: m, y: m, width: W - 2 * m, height: H - 2 * m)
-        let left = CGRect(x: m, y: m, width: pageW - 2 * m, height: H - 2 * m)
-        let right = CGRect(x: pageW + m, y: m, width: pageW - 2 * m, height: H - 2 * m)
+        let cap = min(pageW, H) / 3
+        let outer = min(s.safeOuter, cap), tb = min(s.safeTopBottom, cap), inside = min(s.insideMargin, cap)
+        let gap = s.gap, avoidGutter = s.avoidGutter
+        let full = CGRect(x: outer, y: tb, width: W - 2 * outer, height: H - 2 * tb)
+        let left = CGRect(x: outer, y: tb, width: pageW - outer - inside, height: H - 2 * tb)
+        let right = CGRect(x: pageW + inside, y: tb, width: pageW - outer - inside, height: H - 2 * tb)
 
         var all: [Candidate] = []
         func add(_ cands: [Candidate], _ penalty: Double) {
@@ -63,8 +69,8 @@ enum LayoutEngine {
                     ? Array(max(1, n / 2 - 2)...min(n - 1, (n + 1) / 2 + 2))
                     : Array(1..<n)
                 for k in ks {
-                    let l = block(Array(aspects[0..<k]), in: left, gap: gap).prefix(4)
-                    let r = block(Array(aspects[k...]), in: right, gap: gap).prefix(4)
+                    let l = block(Array(aspects[0..<k]), in: left, gap: gap).prefix(6)
+                    let r = block(Array(aspects[k...]), in: right, gap: gap).prefix(6)
                     let balance = Double(abs(k - (n - k))) * 0.12
                     for a in l {
                         for b in r {
@@ -88,6 +94,60 @@ enum LayoutEngine {
             }
         }
         return result
+    }
+
+    /// Layouts that put the photos in a different order (grouping similar shapes) to find better fits.
+    /// Each result's `order[k]` is the index of the photo that goes in frame `k`.
+    static func rearrangedLayouts(aspects: [Double], settings s: AlbumSettings, mode: PageMode,
+                                  limit: Int = 40) -> [RearrangedLayout] {
+        let n = aspects.count
+        guard n >= 3 else { return [] }
+        let idx = Array(0..<n)
+        let wide = idx.filter { aspects[$0] >= 1 }, tall = idx.filter { aspects[$0] < 1 }
+        let halfWide = wide.count / 2
+        var orders: [[Int]] = [
+            idx.sorted { aspects[$0] > aspects[$1] },
+            idx.sorted { aspects[$0] < aspects[$1] },
+            Array(wide.prefix(halfWide)) + tall + Array(wide.dropFirst(halfWide)),
+            Array(tall.prefix(tall.count / 2)) + wide + Array(tall.dropFirst(tall.count / 2)),
+        ]
+        var interleaved: [Int] = []
+        for k in 0..<max(wide.count, tall.count) {
+            if k < wide.count { interleaved.append(wide[k]) }
+            if k < tall.count { interleaved.append(tall[k]) }
+        }
+        orders.append(interleaved)
+
+        var seenOrders = Set<[Int]>([idx])
+        var perOrder: [[RearrangedLayout]] = []
+        for order in orders where seenOrders.insert(order).inserted {
+            let frames = layouts(aspects: order.map { aspects[$0] }, settings: s, mode: mode, limit: 15)
+            perOrder.append(frames.map { RearrangedLayout(order: order, frames: $0) })
+        }
+        // Take turns between orderings so the row shows variety.
+        var result: [RearrangedLayout] = []
+        var seenFrames = Set<String>()
+        var round = 0
+        while result.count < limit && perOrder.contains(where: { round < $0.count }) {
+            for list in perOrder where round < list.count {
+                let item = list[round]
+                if seenFrames.insert(frameKey(item.frames)).inserted { result.append(item) }
+            }
+            round += 1
+        }
+        return Array(result.prefix(limit))
+    }
+
+    static func sameFrames(_ a: [CGRect], _ b: [CGRect]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy {
+            abs($0.minX - $1.minX) < 0.01 && abs($0.minY - $1.minY) < 0.01
+                && abs($0.width - $1.width) < 0.01 && abs($0.height - $1.height) < 0.01
+        }
+    }
+
+    private static func frameKey(_ frames: [CGRect]) -> String {
+        frames.map { "\(Int(($0.minX * 10).rounded())),\(Int(($0.minY * 10).rounded())),\(Int(($0.width * 10).rounded())),\(Int(($0.height * 10).rounded()))" }
+            .joined(separator: ";")
     }
 
     /// Lays out photos to fill a single rectangle.

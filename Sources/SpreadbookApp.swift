@@ -30,7 +30,7 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Album") { store.newAlbum() }
+            Button("New Album…") { store.showNewAlbum = true }
                 .keyboardShortcut("n")
             Button("Open Album…") { store.openWithPanel() }
                 .keyboardShortcut("o")

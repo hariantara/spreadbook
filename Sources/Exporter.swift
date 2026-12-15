@@ -3,37 +3,55 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Renders spreads at full print resolution (sRGB JPEG, with bleed).
+/// Renders spreads at full print resolution (JPEG in the album's color profile, trim included).
 enum Exporter {
     static func pixelSize(_ s: AlbumSettings) -> (Int, Int) {
-        let w = (Double(s.spreadSize.width) + 2 * s.bleed) * s.dpi
-        let h = (Double(s.spreadSize.height) + 2 * s.bleed) * s.dpi
-        return (Int(w.rounded()), Int(h.rounded()))
+        (Int((s.outputWidth * s.dpi).rounded()), Int((s.outputHeight * s.dpi).rounded()))
     }
 
-    static func render(_ spread: Spread, frames: [CGRect], photos: [UUID: Photo], settings s: AlbumSettings) -> CGImage? {
+    /// Size of a single-page file (first or last page of an album that starts/ends with a single page).
+    static func singlePagePixelSize(_ s: AlbumSettings) -> (Int, Int) {
+        let w = (s.pageWidth + s.trimOuter + s.trimInside) * s.dpi
+        return (Int(w.rounded()), Int((s.outputHeight * s.dpi).rounded()))
+    }
+
+    /// Renders the whole spread. When `side` is set, only that page is kept.
+    static func render(_ spread: Spread, frames: [CGRect], photos: [UUID: Photo], settings s: AlbumSettings,
+                       side: PageMode? = nil) -> CGImage? {
+        guard let full = renderSpread(spread, frames: frames, photos: photos, settings: s) else { return nil }
+        guard side == .left || side == .right else { return full }
+        let dpi = s.dpi
+        let pageW = (s.pageWidth + s.trimOuter + s.trimInside) * dpi
+        let foldX = (s.trimOuter + s.pageWidth) * dpi
+        let x = side == .left ? 0 : foldX - s.trimInside * dpi
+        let crop = CGRect(x: x.rounded(), y: 0, width: pageW.rounded(), height: Double(full.height))
+        return full.cropping(to: crop)
+    }
+
+    private static func renderSpread(_ spread: Spread, frames: [CGRect], photos: [UUID: Photo], settings s: AlbumSettings) -> CGImage? {
         let (pxW, pxH) = pixelSize(s)
         guard pxW > 0, pxH > 0,
-              let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              case let cs = s.colorProfile.colorSpace,
               let ctx = CGContext(data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         ctx.setFillColor(s.background.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: pxW, height: pxH))
 
-        let dpi = CGFloat(s.dpi), bleed = CGFloat(s.bleed)
+        let dpi = CGFloat(s.dpi)
+        let bleedX = CGFloat(s.trimOuter), bleedY = CGFloat(s.trimTopBottom)
         let spreadSize = s.spreadSize
         let eps: CGFloat = 0.001
         let canvasH = CGFloat(pxH)
 
         for (placement, frame) in zip(spread.placements, frames) {
             guard let photo = photos[placement.photoID] else { continue }
-            // Frames touching the trim edge are extended into the bleed area.
-            var f = frame.offsetBy(dx: bleed, dy: bleed)
-            if frame.minX <= eps { f.origin.x -= bleed; f.size.width += bleed }
-            if frame.minY <= eps { f.origin.y -= bleed; f.size.height += bleed }
-            if frame.maxX >= spreadSize.width - eps { f.size.width += bleed }
-            if frame.maxY >= spreadSize.height - eps { f.size.height += bleed }
+            // Frames touching the trim line are extended over the trim, so nothing white shows after cutting.
+            var f = frame.offsetBy(dx: bleedX, dy: bleedY)
+            if frame.minX <= eps { f.origin.x -= bleedX; f.size.width += bleedX }
+            if frame.minY <= eps { f.origin.y -= bleedY; f.size.height += bleedY }
+            if frame.maxX >= spreadSize.width - eps { f.size.width += bleedX }
+            if frame.maxY >= spreadSize.height - eps { f.size.height += bleedY }
 
             let fpx = CGRect(x: f.minX * dpi, y: f.minY * dpi, width: f.width * dpi, height: f.height * dpi)
             let ir = PlacementGeometry.imageRect(frame: fpx.size, imageAspect: photo.aspect,
@@ -54,8 +72,8 @@ enum Exporter {
     }
 
     static func exportSpread(_ spread: Spread, frames: [CGRect], photos: [UUID: Photo],
-                             settings: AlbumSettings, to url: URL) -> Bool {
-        guard let img = render(spread, frames: frames, photos: photos, settings: settings),
+                             settings: AlbumSettings, side: PageMode? = nil, to url: URL) -> Bool {
+        guard let img = render(spread, frames: frames, photos: photos, settings: settings, side: side),
               let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
         else { return false }
         let props: [CFString: Any] = [

@@ -18,13 +18,18 @@ final class AlbumStore {
     var statusMessage: String?
     var alertMessage: String?
     var showSettings = false
+    var showNewAlbum = false
+    /// The frame being moved or resized right now (for alignment guides).
+    var activeFrameIndex: Int?
 
     private(set) var usageCount: [UUID: Int] = [:]
+    private(set) var userTemplates: [UserTemplate] = TemplateLibrary.load()
     private(set) var canUndo = false
     private(set) var canRedo = false
 
     @ObservationIgnored private var photoIndex: [UUID: Photo] = [:]
     @ObservationIgnored private var layoutCache: [String: [[CGRect]]] = [:]
+    @ObservationIgnored private var rearrangedCache: [String: [RearrangedLayout]] = [:]
     @ObservationIgnored private var undoStack: [AlbumProject] = []
     @ObservationIgnored private var redoStack: [AlbumProject] = []
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
@@ -75,12 +80,115 @@ final class AlbumStore {
     func layouts(for spread: Spread) -> [[CGRect]] {
         let s = project.settings
         let aspects = spread.placements.map { photoIndex[$0.photoID]?.aspect ?? 1.5 }
-        let key = "\(aspects)|\(spread.pageMode.rawValue)|\(s.pageWidth)|\(s.pageHeight)|\(s.margin)|\(s.gap)|\(s.avoidGutter)"
+        let mode = effectivePageMode(spread)
+        let key = "\(aspects)|\(mode.rawValue)|\(s.layoutKey)"
         if let cached = layoutCache[key] { return cached }
-        let result = LayoutEngine.layouts(aspects: aspects, spreadSize: s.spreadSize, margin: s.margin,
-                                          gap: s.gap, mode: spread.pageMode, avoidGutter: s.avoidGutter)
+        let result = LayoutEngine.layouts(aspects: aspects, settings: s, mode: mode)
         layoutCache[key] = result
         return result
+    }
+
+    /// Layouts that reorder the spread's photos for a better fit ("Rearrange" row).
+    func rearrangedLayouts(for spread: Spread) -> [RearrangedLayout] {
+        let aspects = spread.placements.map { photoIndex[$0.photoID]?.aspect ?? 1.5 }
+        guard aspects.count >= 3 else { return [] }
+        let mode = effectivePageMode(spread)
+        let key = "\(aspects)|\(mode.rawValue)|\(project.settings.layoutKey)"
+        if let cached = rearrangedCache[key] { return cached }
+        let result = LayoutEngine.rearrangedLayouts(aspects: aspects, settings: project.settings, mode: mode)
+        if rearrangedCache.count > 200 { rearrangedCache.removeAll() }
+        rearrangedCache[key] = result
+        return result
+    }
+
+    /// Reorders the spread's photos and applies the matching layout.
+    func applyRearranged(_ spreadID: UUID, _ layout: RearrangedLayout) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              layout.order.count == project.spreads[i].placements.count else { return }
+        var reordered = project.spreads[i]
+        reordered.placements = layout.order.map { project.spreads[i].placements[$0] }
+        reordered.customFrames = nil
+        let candidates = layouts(for: reordered)
+        if let v = candidates.firstIndex(where: { LayoutEngine.sameFrames($0, layout.frames) }) {
+            reordered.variant = v
+        } else {
+            reordered.customFrames = layout.frames
+        }
+        mutate { $0.spreads[i] = reordered }
+    }
+
+    // MARK: - Templates and exact frame editing
+
+    func templates(forPhotoCount n: Int) -> [UserTemplate] {
+        userTemplates.filter { $0.photoCount == n }
+    }
+
+    func saveAsTemplate(_ spread: Spread) {
+        let size = project.settings.spreadSize
+        let frames = frames(for: spread)
+        guard !frames.isEmpty else { return }
+        let normalized = frames.map {
+            CGRect(x: $0.minX / size.width, y: $0.minY / size.height,
+                   width: $0.width / size.width, height: $0.height / size.height)
+        }
+        if userTemplates.contains(where: { LayoutEngine.sameFrames($0.frames, normalized) }) {
+            showStatus("This layout is already saved as a template.")
+            return
+        }
+        userTemplates.append(UserTemplate(frames: normalized))
+        TemplateLibrary.save(userTemplates)
+        showStatus("Saved as a template for \(frames.count) photo\(frames.count == 1 ? "" : "s").")
+    }
+
+    func deleteTemplate(_ id: UUID) {
+        userTemplates.removeAll { $0.id == id }
+        TemplateLibrary.save(userTemplates)
+    }
+
+    func applyTemplate(_ spreadID: UUID, _ template: UserTemplate) {
+        guard let i = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              template.photoCount == project.spreads[i].placements.count else { return }
+        let frames = template.frames(for: project.settings.spreadSize)
+        mutate { $0.spreads[i].customFrames = frames }
+    }
+
+    /// Sets one frame's position and size exactly (inches). Ignored if it would leave the spread
+    /// or be smaller than the minimum size.
+    func setFrame(_ spreadID: UUID, index: Int, to rect: CGRect) {
+        guard let frames = project.spreads.first(where: { $0.id == spreadID }).map({ frames(for: $0) }),
+              frames.indices.contains(index) else { return }
+        let size = project.settings.spreadSize
+        guard rect.width >= FrameEditing.minSize, rect.height >= FrameEditing.minSize,
+              rect.minX >= -0.001, rect.minY >= -0.001,
+              rect.maxX <= size.width + 0.001, rect.maxY <= size.height + 0.001 else {
+            showStatus("That position would put the photo outside the spread.")
+            return
+        }
+        guard var updated = beginFrameEdit(spreadID) else { return }
+        updated[index] = rect
+        setCustomFrames(spreadID, updated)
+    }
+
+    /// Creates a new spread after the given one, holding the dropped photos.
+    func createSpread(with photoIDs: [UUID], after index: Int) {
+        let ids = Array(photoIDs.filter { photoIndex[$0] != nil }.prefix(Spread.maxPhotos))
+        let spread = Spread(placements: ids.map { Placement(photoID: $0) })
+        let at = min(index + 1, project.spreads.count)
+        mutate { $0.spreads.insert(spread, at: at) }
+        selectSpread(spread.id)
+    }
+
+    /// The page a spread is limited to because the album starts or ends with a single page, if any.
+    func forcedSide(_ spread: Spread) -> PageMode? {
+        let s = project.settings
+        guard let i = project.spreads.firstIndex(where: { $0.id == spread.id }) else { return nil }
+        if i == 0 && s.startsWith == .singlePage { return .right }
+        if i == project.spreads.count - 1 && i > 0 && s.endsWith == .singlePage { return .left }
+        return nil
+    }
+
+    func effectivePageMode(_ spread: Spread) -> PageMode {
+        forcedSide(spread) ?? spread.pageMode
     }
 
     /// Index of the generated layout in use, or nil when the frames were edited by hand.
@@ -413,8 +521,8 @@ final class AlbumStore {
         let s = settings.sanitized()
         let old = project.settings
         guard s != old else { return }
-        let geometryChanged = s.pageWidth != old.pageWidth || s.pageHeight != old.pageHeight
-            || s.margin != old.margin || s.gap != old.gap
+        let geometryChanged = s.layoutKey != old.layoutKey
+            || s.startsWith != old.startsWith || s.endsWith != old.endsWith
         mutate { p in
             p.settings = s
             // Hand-edited frames were made for the old page size, so go back to generated layouts.
@@ -426,9 +534,9 @@ final class AlbumStore {
 
     // MARK: - Files
 
-    func newAlbum() {
+    func newAlbum(settings: AlbumSettings) {
         pushUndo()
-        project = AlbumProject(settings: project.settings)
+        project = AlbumProject(settings: settings.sanitized())
         currentFileURL = nil
         selectedSpreadID = nil
         selectedPlacementID = nil
@@ -530,14 +638,20 @@ final class AlbumStore {
     func export(to folder: URL) {
         let settings = project.settings
         let photos = photoIndex
-        let jobs = project.spreads.enumerated().map { (index: $0.offset, spread: $0.element, frames: frames(for: $0.element)) }
+        let jobs = project.spreads.enumerated().map {
+            (index: $0.offset, spread: $0.element, frames: frames(for: $0.element), side: forcedSide($0.element))
+        }
         exportProgress = 0
         Task {
             var failures = 0
             for job in jobs {
-                let url = folder.appendingPathComponent(String(format: "Spread-%02d.jpg", job.index + 1))
+                let name = job.side == nil
+                    ? String(format: "Spread-%02d.jpg", job.index + 1)
+                    : String(format: "Spread-%02d-%@-page.jpg", job.index + 1, job.side == .left ? "left" : "right")
+                let url = folder.appendingPathComponent(name)
                 let ok = await Task.detached(priority: .userInitiated) {
-                    Exporter.exportSpread(job.spread, frames: job.frames, photos: photos, settings: settings, to: url)
+                    Exporter.exportSpread(job.spread, frames: job.frames, photos: photos, settings: settings,
+                                          side: job.side, to: url)
                 }.value
                 if !ok { failures += 1 }
                 exportProgress = Double(job.index + 1) / Double(jobs.count)

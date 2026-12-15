@@ -6,8 +6,14 @@ A native macOS album designer for photographers: import photos, auto-design spre
 
 - Import photos or whole folders (JPEG, HEIC, PNG, TIFF, and RAW: CR2/CR3/NEF/ARW/RAF/DNG…), sorted by capture time
 - **Auto Design**: lays out all unused photos into spreads; photos stay off the center fold
+- **New Album** window: standard sizes (square, landscape, portrait in cm) or custom specs: DPI, units (in/cm/px), output size, first/last spread as single page, full spread layouts on/off, safe zone and trim (left/right, top/bottom, inside)
+- **Saved presets** for your lab's specs, with import/export to share them
+- **Album Info** panel, color profile (sRGB, Adobe RGB, Display P3) and units
 - Up to 14 photos per spread
-- **Layout gallery**: up to 30 layouts for each spread, click to apply (⌘L / ⇧⌘L to cycle)
+- Layout strip above the spread: **Match photo order**, **Rearrange photos**, and **My templates** (Save as Template)
+- Exact X / Y / W / H fields for the selected photo; alignment guides while dragging; rulers
+- Neighbouring spreads shown at the sides; drop photos after the last spread to start a new one; Spread Grid overview
+- Up to 60 layouts for each spread, click to apply (⌘L / ⇧⌘L to cycle)
 - **Pages**: put photos on both pages, the left or right page only, or across the whole spread
 - **Resize** with handles; photos next to it adjust and keep the same spacing (hold ⇧ to resize just one). ⌥-drag moves a frame. Edges snap to margins, the fold and other photos.
 - Drag photos onto a frame to replace it, or onto empty space to add; drag inside a frame to choose the crop; zoom slider

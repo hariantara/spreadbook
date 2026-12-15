@@ -9,6 +9,10 @@ struct ContentView: View {
             PhotoLibraryView()
                 .frame(minWidth: 220, idealWidth: 280, maxWidth: 440)
             VStack(spacing: 0) {
+                if let spread = store.selectedSpread, let index = store.selectedSpreadIndex {
+                    LayoutStrip(spread: spread, index: index)
+                    Divider()
+                }
                 SpreadEditorView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
@@ -42,6 +46,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $store.showSettings) {
             AlbumSettingsView()
+        }
+        .sheet(isPresented: $store.showNewAlbum) {
+            NewAlbumView()
         }
         .alert("Spreadbook", isPresented: Binding(
             get: { store.alertMessage != nil },

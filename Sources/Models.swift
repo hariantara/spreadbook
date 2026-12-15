@@ -85,30 +85,222 @@ struct RGBColor: Codable, Hashable {
     var cgColor: CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: 1) }
 }
 
-/// All sizes are in inches.
+enum LengthUnit: String, Codable, CaseIterable, Identifiable {
+    case inches = "in", centimeters = "cm", pixels = "px"
+    var id: String { rawValue }
+
+    func fromInches(_ v: Double, dpi: Double) -> Double {
+        switch self {
+        case .inches: return v
+        case .centimeters: return v * 2.54
+        case .pixels: return v * dpi
+        }
+    }
+
+    func toInches(_ v: Double, dpi: Double) -> Double {
+        switch self {
+        case .inches: return v
+        case .centimeters: return v / 2.54
+        case .pixels: return v / max(dpi, 1)
+        }
+    }
+
+    func format(_ inches: Double, dpi: Double) -> String {
+        let v = fromInches(inches, dpi: dpi)
+        let digits = self == .pixels ? 0 : 2
+        return "\(v.formatted(.number.precision(.fractionLength(0...digits)))) \(rawValue)"
+    }
+}
+
+/// Color profile embedded in exported files.
+enum ColorProfile: String, Codable, CaseIterable, Identifiable {
+    case sRGB, adobeRGB, displayP3
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .sRGB: return "sRGB"
+        case .adobeRGB: return "Adobe RGB (1998)"
+        case .displayP3: return "Display P3"
+        }
+    }
+    var colorSpace: CGColorSpace {
+        switch self {
+        case .sRGB: return CGColorSpace(name: CGColorSpace.sRGB)!
+        case .adobeRGB: return CGColorSpace(name: CGColorSpace.adobeRGB1998)!
+        case .displayP3: return CGColorSpace(name: CGColorSpace.displayP3)!
+        }
+    }
+}
+
+/// Whether the first/last spread of the album is a full spread or a single page
+/// (the other side being the inside of the cover).
+enum SpreadEnd: String, Codable, CaseIterable, Identifiable {
+    case fullSpread, singlePage
+    var id: String { rawValue }
+    var title: String { self == .fullSpread ? "Full spread" : "Single page" }
+}
+
+/// Album specifications. All lengths are stored in inches.
+///
+/// `pageWidth`/`pageHeight` are the finished (trimmed) page size. The exported file is the spread
+/// plus the trim on each outer edge. The safe zone is measured inwards from the trim line;
+/// photos are laid out inside it.
 struct AlbumSettings: Codable, Hashable {
     var pageWidth: Double = 12
     var pageHeight: Double = 12
     var dpi: Double = 300
-    var margin: Double = 0.5
+    var units: LengthUnit = .inches
+    var colorProfile: ColorProfile = .sRGB
+
+    var safeOuter: Double = 0.5
+    var safeTopBottom: Double = 0.5
+    var safeInside: Double = 0.5
+
+    var trimOuter: Double = 0.125
+    var trimTopBottom: Double = 0.125
+    var trimInside: Double = 0
+
+    var startsWith: SpreadEnd = .fullSpread
+    var endsWith: SpreadEnd = .fullSpread
+
     var gap: Double = 0.15
-    var bleed: Double = 0.125
+    /// When false, layouts may run across the center fold ("full spread" layouts).
     var avoidGutter: Bool = true
     var photosPerSpread: Int = 3
     var background: RGBColor = .white
 
     var spreadSize: CGSize { CGSize(width: pageWidth * 2, height: pageHeight) }
 
+    /// Size of the exported spread file, trim included.
+    var outputWidth: Double { pageWidth * 2 + trimOuter * 2 }
+    var outputHeight: Double { pageHeight + trimTopBottom * 2 }
+
+    /// Space kept free on each side of the fold.
+    var insideMargin: Double { safeInside + trimInside }
+
+    /// A key that changes whenever the generated layouts would change.
+    var layoutKey: String {
+        "\(pageWidth)|\(pageHeight)|\(safeOuter)|\(safeTopBottom)|\(insideMargin)|\(gap)|\(avoidGutter)"
+    }
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case pageWidth, pageHeight, dpi, units, colorProfile, safeOuter, safeTopBottom, safeInside
+        case trimOuter, trimTopBottom, trimInside, startsWith, endsWith
+        case gap, avoidGutter, photosPerSpread, background
+    }
+    private enum LegacyKeys: String, CodingKey { case margin, bleed }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        let d = AlbumSettings()
+        let margin = try legacy.decodeIfPresent(Double.self, forKey: .margin)
+        let bleed = try legacy.decodeIfPresent(Double.self, forKey: .bleed)
+        pageWidth = try c.decodeIfPresent(Double.self, forKey: .pageWidth) ?? d.pageWidth
+        pageHeight = try c.decodeIfPresent(Double.self, forKey: .pageHeight) ?? d.pageHeight
+        dpi = try c.decodeIfPresent(Double.self, forKey: .dpi) ?? d.dpi
+        units = try c.decodeIfPresent(LengthUnit.self, forKey: .units) ?? d.units
+        colorProfile = try c.decodeIfPresent(ColorProfile.self, forKey: .colorProfile) ?? d.colorProfile
+        safeOuter = try c.decodeIfPresent(Double.self, forKey: .safeOuter) ?? margin ?? d.safeOuter
+        safeTopBottom = try c.decodeIfPresent(Double.self, forKey: .safeTopBottom) ?? margin ?? d.safeTopBottom
+        safeInside = try c.decodeIfPresent(Double.self, forKey: .safeInside) ?? margin ?? d.safeInside
+        trimOuter = try c.decodeIfPresent(Double.self, forKey: .trimOuter) ?? bleed ?? d.trimOuter
+        trimTopBottom = try c.decodeIfPresent(Double.self, forKey: .trimTopBottom) ?? bleed ?? d.trimTopBottom
+        trimInside = try c.decodeIfPresent(Double.self, forKey: .trimInside) ?? d.trimInside
+        startsWith = try c.decodeIfPresent(SpreadEnd.self, forKey: .startsWith) ?? d.startsWith
+        endsWith = try c.decodeIfPresent(SpreadEnd.self, forKey: .endsWith) ?? d.endsWith
+        gap = try c.decodeIfPresent(Double.self, forKey: .gap) ?? d.gap
+        avoidGutter = try c.decodeIfPresent(Bool.self, forKey: .avoidGutter) ?? d.avoidGutter
+        photosPerSpread = try c.decodeIfPresent(Int.self, forKey: .photosPerSpread) ?? d.photosPerSpread
+        background = try c.decodeIfPresent(RGBColor.self, forKey: .background) ?? d.background
+    }
+
     func sanitized() -> AlbumSettings {
         var s = self
-        s.pageWidth = min(max(s.pageWidth, 2), 40)
-        s.pageHeight = min(max(s.pageHeight, 2), 40)
-        s.dpi = min(max(s.dpi, 72), 1200)
-        s.margin = min(max(s.margin, 0), min(s.pageWidth, s.pageHeight) / 4)
-        s.gap = min(max(s.gap, 0), 2)
-        s.bleed = min(max(s.bleed, 0), 1)
+        func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { v.isFinite ? min(max(v, lo), hi) : lo }
+        s.pageWidth = clamp(s.pageWidth, 2, 40)
+        s.pageHeight = clamp(s.pageHeight, 2, 40)
+        s.dpi = clamp(s.dpi, 72, 1200)
+        let maxSafe = min(s.pageWidth, s.pageHeight) / 4
+        s.safeOuter = clamp(s.safeOuter, 0, maxSafe)
+        s.safeTopBottom = clamp(s.safeTopBottom, 0, maxSafe)
+        s.safeInside = clamp(s.safeInside, 0, maxSafe)
+        s.trimOuter = clamp(s.trimOuter, 0, 2)
+        s.trimTopBottom = clamp(s.trimTopBottom, 0, 2)
+        s.trimInside = clamp(s.trimInside, 0, maxSafe)
+        s.gap = clamp(s.gap, 0, 2)
         s.photosPerSpread = min(max(s.photosPerSpread, 1), Spread.maxPhotos)
         return s
+    }
+}
+
+/// A layout the user saved from a spread. Frames are stored relative to the spread (0...1),
+/// so a template works for any album size.
+struct UserTemplate: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var frames: [CGRect]
+    var photoCount: Int { frames.count }
+
+    func frames(for spread: CGSize) -> [CGRect] {
+        frames.map { CGRect(x: $0.minX * spread.width, y: $0.minY * spread.height,
+                            width: $0.width * spread.width, height: $0.height * spread.height) }
+    }
+}
+
+enum TemplateLibrary {
+    static var url: URL { PresetLibrary.url.deletingLastPathComponent().appendingPathComponent("templates.json") }
+
+    static func load() -> [UserTemplate] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([UserTemplate].self, from: data)) ?? []
+    }
+
+    static func save(_ templates: [UserTemplate]) {
+        if let data = try? JSONEncoder().encode(templates) { try? data.write(to: url, options: .atomic) }
+    }
+}
+
+/// A named set of album specifications the user saved (for example their lab's specs).
+struct SpecPreset: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var settings: AlbumSettings
+}
+
+enum PresetLibrary {
+    static var url: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Spreadbook", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("presets.json")
+    }
+
+    static func load() -> [SpecPreset] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([SpecPreset].self, from: data)) ?? []
+    }
+
+    static func save(_ presets: [SpecPreset]) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(presets) { try? data.write(to: url, options: .atomic) }
+    }
+}
+
+enum AlbumFormat: String, CaseIterable, Identifiable {
+    case square, landscape, portrait
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    /// Common finished page sizes in centimeters (width × height).
+    var sizesCM: [(Double, Double)] {
+        switch self {
+        case .square: return [(20, 20), (25, 25), (30, 30), (35, 35), (40, 40)]
+        case .landscape: return [(25, 20), (30, 20), (30, 25), (35, 25), (40, 30)]
+        case .portrait: return [(20, 25), (20, 30), (25, 30), (25, 35), (30, 40)]
+        }
     }
 }
 
@@ -116,24 +308,6 @@ struct AlbumProject: Codable {
     var settings = AlbumSettings()
     var photos: [Photo] = []
     var spreads: [Spread] = []
-}
-
-struct PageSizePreset: Identifiable {
-    let name: String
-    let width: Double
-    let height: Double
-    var id: String { name }
-
-    static let all: [PageSizePreset] = [
-        .init(name: "8 × 8 in square", width: 8, height: 8),
-        .init(name: "10 × 10 in square", width: 10, height: 10),
-        .init(name: "12 × 12 in square", width: 12, height: 12),
-        .init(name: "10 × 8 in landscape", width: 10, height: 8),
-        .init(name: "11 × 8.5 in landscape", width: 11, height: 8.5),
-        .init(name: "14 × 11 in landscape", width: 14, height: 11),
-        .init(name: "8 × 10 in portrait", width: 8, height: 10),
-        .init(name: "30 × 30 cm square", width: 11.811, height: 11.811),
-    ]
 }
 
 enum PlacementGeometry {

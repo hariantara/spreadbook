@@ -83,6 +83,23 @@ enum FrameEditing {
         return result
     }
 
+    /// Lines (x positions, y positions) that frame `index` lines up with: other photos' edges
+    /// and centers, the safe zone and the fold. Shown as guides while dragging.
+    static func alignmentLines(_ frames: [CGRect], index: Int, settings s: AlbumSettings) -> (xs: [CGFloat], ys: [CGFloat]) {
+        guard frames.indices.contains(index) else { return ([], []) }
+        let f = frames[index]
+        let g = guides(s)
+        let others = frames.enumerated().filter { $0.offset != index }.map(\.element)
+        let candidateX = g.xs + others.flatMap { [$0.minX, $0.midX, $0.maxX] }
+        let candidateY = g.ys + others.flatMap { [$0.minY, $0.midY, $0.maxY] }
+        let tol: CGFloat = 0.02
+        let xs = candidateX.filter { c in [f.minX, f.midX, f.maxX].contains { abs($0 - c) < tol } }
+        let ys = candidateY.filter { c in [f.minY, f.midY, f.maxY].contains { abs($0 - c) < tol } }
+        // Edges of the spread itself aren't interesting.
+        let w = s.spreadSize.width, h = s.spreadSize.height
+        return (Array(Set(xs.filter { $0 > tol && $0 < w - tol })), Array(Set(ys.filter { $0 > tol && $0 < h - tol })))
+    }
+
     // MARK: - Helpers
 
     private static func moveEdge(lo: inout [CGFloat], hi: inout [CGFloat], perpLo: [CGFloat], perpHi: [CGFloat],
@@ -116,8 +133,9 @@ enum FrameEditing {
 
     private static func guides(_ s: AlbumSettings) -> (xs: [CGFloat], ys: [CGFloat]) {
         let w = s.spreadSize.width, h = s.spreadSize.height
-        let m = CGFloat(s.margin), fold = w / 2
-        return ([0, m, fold - m, fold, fold + m, w - m, w], [0, m, h / 2, h - m, h])
+        let outer = CGFloat(s.safeOuter), tb = CGFloat(s.safeTopBottom), inside = CGFloat(s.insideMargin)
+        let fold = w / 2
+        return ([0, outer, fold - inside, fold, fold + inside, w - outer, w], [0, tb, h / 2, h - tb, h])
     }
 
     private static func otherEdges(_ frames: [CGRect], exclude x0: CGFloat, gap: CGFloat,
