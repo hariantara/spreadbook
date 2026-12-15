@@ -33,7 +33,7 @@ struct InspectorView: View {
         func len(_ v: Double) -> String { u.format(v, dpi: dpi) }
 
         return VStack(alignment: .leading, spacing: 14) {
-            GroupBox {
+            CollapsibleBox(id: "albumInfo") {
                 VStack(alignment: .leading, spacing: 10) {
                     InfoGroup(rows: [
                         ("Full spread layouts", s.avoidGutter ? "No" : "Yes"),
@@ -74,7 +74,7 @@ struct InspectorView: View {
                 }
             }
 
-            GroupBox {
+            CollapsibleBox(id: "albumPreferences") {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("Color profile", selection: Binding(
                         get: { s.colorProfile },
@@ -99,7 +99,7 @@ struct InspectorView: View {
         let pageMode = Binding<PageMode>(
             get: { spread.pageMode },
             set: { store.setPageMode(spread.id, $0) })
-        return GroupBox {
+        return CollapsibleBox(id: "spread") {
             VStack(alignment: .leading, spacing: 8) {
                 if let side = store.forcedSide(spread) {
                     Label(side == .right ? "First page of the album (right page only)" : "Last page of the album (left page only)",
@@ -136,7 +136,7 @@ struct InspectorView: View {
         let pages = store.project.spreads.enumerated().reduce(0) { total, item in
             total + (store.forcedSide(item.element) == nil ? 2 : 1)
         }
-        return GroupBox {
+        return CollapsibleBox(id: "spreadGrid") {
             VStack(alignment: .leading, spacing: 8) {
                 Text("\(store.project.spreads.count) spreads (\(pages) pages)")
                     .font(.caption)
@@ -181,7 +181,7 @@ struct InspectorView: View {
             return Int(Double(photo.pixelWidth) / Double(ir.width))
         }
 
-        return GroupBox {
+        return CollapsibleBox(id: "photo") {
             VStack(alignment: .leading, spacing: 8) {
                 Text(photo.fileName).font(.callout).lineLimit(1).truncationMode(.middle)
                 Text("\(photo.pixelWidth) × \(photo.pixelHeight) px").font(.caption).foregroundStyle(.secondary)
@@ -314,9 +314,8 @@ struct InspectorView: View {
     }
 
     private var tips: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Tips").font(.headline)
-            Group {
+        CollapsibleBox(id: "tips") {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("• Click a photo to select it. Drag inside it to choose the crop.")
                 Text("• Drag the square handles to resize. Photos next to it adjust too; hold ⇧ to resize only this one.")
                 Text("• ⌥-drag a photo to move its frame.")
@@ -325,8 +324,9 @@ struct InspectorView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+        } label: {
+            Text("Tips").font(.headline)
         }
-        .padding(.horizontal, 4)
     }
 }
 
@@ -426,5 +426,39 @@ private struct CropPreview: View {
         .aspectRatio(photo.aspect, contentMode: .fit)
         .frame(maxWidth: .infinity, maxHeight: 200)
         .help("Drag the box to choose which part of the photo shows")
+    }
+}
+
+/// A panel section with a header that opens and closes it. Remembered between launches.
+struct CollapsibleBox<Content: View, Label: View>: View {
+    let content: Content
+    let label: Label
+    @AppStorage private var expanded: Bool
+
+    init(id: String, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+        self.content = content()
+        self.label = label()
+        _expanded = AppStorage(wrappedValue: true, "inspector.expanded.\(id)")
+    }
+
+    var body: some View {
+        GroupBox {
+            if expanded {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                label
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() } }
+            .help(expanded ? "Click to minimize" : "Click to expand")
+        }
     }
 }
