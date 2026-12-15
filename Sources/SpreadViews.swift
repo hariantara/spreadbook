@@ -13,6 +13,8 @@ struct SpreadEditorView: View {
     /// Horizontal distance of a two-finger trackpad swipe in progress, when not zoomed in.
     @State private var swipeAccumulated: CGFloat = 0
     @State private var swipeFired = false
+    /// When the mouse wheel last changed spread, so one flick of the wheel moves one spread.
+    @State private var lastWheelSwitch = Date.distantPast
     /// Live horizontal offset while dragging with the hand tool at fit, so the pages follow the hand.
     @State private var handSwipeDX: CGFloat = 0
     @State private var handPanStart: CGSize?
@@ -33,8 +35,18 @@ struct SpreadEditorView: View {
             let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
             guard editorFrame.contains(point) else { return event }
             if store.canvasZoom <= 1.001 {
+                // Trackpads (and Magic Mouse) send gesture phases; a scroll wheel doesn't.
+                if event.phase.isEmpty && event.momentumPhase.isEmpty {
+                    // Mouse wheel: roll down (or right) for the next spread, up (or left) for the previous one.
+                    let d = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) ? event.scrollingDeltaY : event.scrollingDeltaX
+                    let physical = event.isDirectionInvertedFromDevice ? -d : d
+                    guard abs(physical) > 0.1, Date().timeIntervalSince(lastWheelSwitch) > 0.3 else { return nil }
+                    lastWheelSwitch = Date()
+                    store.selectAdjacentSpread(physical < 0 ? 1 : -1)
+                    return nil
+                }
                 // Not zoomed in: a sideways two-finger swipe on the trackpad goes to the next or previous spread.
-                guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return nil }
+                guard event.momentumPhase.isEmpty else { return nil }
                 if event.phase.contains(.began) { swipeAccumulated = 0; swipeFired = false }
                 swipeAccumulated += event.scrollingDeltaX
                 if !swipeFired, abs(swipeAccumulated) > 90, abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) {
