@@ -253,7 +253,7 @@ private struct LibraryCell: View {
                         }
                     }
             }
-            .gesture(TapGesture(count: 2).onEnded { store.addPhotosToCurrentSpread(acted) })
+            .gesture(TapGesture(count: 2).onEnded { store.doubleClickLibraryPhoto(photo.id) })
             .simultaneousGesture(TapGesture().onEnded {
                 store.clickLibraryPhoto(photo.id, modifiers: NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
             })

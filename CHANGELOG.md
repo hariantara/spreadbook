@@ -2,6 +2,11 @@
 
 All released versions of Spreadbook. Download them from [GitHub Releases](https://github.com/hariantara/spreadbook/releases). From 0.6.0 on, Spreadbook updates itself (Spreadbook → Check for Updates…).
 
+## 0.6.1 (2026-12-17)
+
+- Fix: stretching a group of photos to the edge of the spread left a white strip when the rows had different numbers of photos (for example rows of 3 and 4). Every row now reaches the edge and the gaps stay the same.
+- Fix: double-clicking a photo in a library selection now adds the whole selection to the spread, not just that photo.
+
 ## 0.6.0 (2026-12-17)
 
 - **Resize several photos together.** ⌘-click photos on a spread, press ⌘A, or drag a box on empty canvas, then drag the handles on the box around them. The photos grow or shrink together and the gaps between them stay the same (⇧ on a corner keeps proportions). ⌥-drag moves the group; Delete removes them.

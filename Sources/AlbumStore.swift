@@ -504,6 +504,8 @@ final class AlbumStore {
     }
 
     /// Click: select only this photo. ⌘-click: add or remove it. ⇧-click: select the range from the last click.
+    @ObservationIgnored private var pendingLibraryCollapse: Task<Void, Never>?
+
     func clickLibraryPhoto(_ id: UUID, modifiers: NSEvent.ModifierFlags) {
         keyboardArea = .library
         // A "tap" while the button is still held is the start of a drag, not a click: keep the selection.
@@ -516,12 +518,28 @@ final class AlbumStore {
                 return
             }
         }
+        pendingLibraryCollapse?.cancel()
         if modifiers.contains(.command) {
             if librarySelection.contains(id) { librarySelection.remove(id) } else { librarySelection.insert(id) }
+        } else if librarySelection.contains(id), librarySelection.count > 1 {
+            // A plain click on a photo inside a multi-selection narrows it to that photo, but only once
+            // it is clear this isn't the first click of a double-click, which adds the whole selection.
+            pendingLibraryCollapse = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+                guard !Task.isCancelled else { return }
+                self?.librarySelection = [id]
+            }
         } else {
             librarySelection = [id]
         }
         libraryAnchor = id
+    }
+
+    /// Double-click on a library photo: adds it, or the whole selection it belongs to, to the current spread.
+    func doubleClickLibraryPhoto(_ id: UUID) {
+        pendingLibraryCollapse?.cancel()
+        pendingLibraryCollapse = nil
+        addPhotosToCurrentSpread(libraryPhotosActedOn(id))
     }
 
     /// Escape: clears the library selection when the library is in use, otherwise deselects the spread photo.

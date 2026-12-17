@@ -179,28 +179,39 @@ enum FrameEditing {
     }
 
     /// New (lo, hi) for each rect along one axis when the group's extent changes from `from` to `to`.
-    /// Each rect counts the gaps to its left (or above it); those keep their width and everything
-    /// else scales by one factor.
+    /// The gaps between neighbouring photos keep their width. Each photo counts the gaps on its row
+    /// before it and after it; the rest of that row scales so the row still runs from edge to edge of
+    /// the new box. Rows with different numbers of photos therefore all end at the box's edge.
     private static func axisMap(_ rects: [CGRect], lo: KeyPath<CGRect, CGFloat>, hi: KeyPath<CGRect, CGFloat>,
                                 from: (CGFloat, CGFloat), to: (CGFloat, CGFloat), gap: CGFloat) -> [(CGFloat, CGFloat)]? {
         let tol: CGFloat = 0.03
-        var gaps = Array(repeating: 0, count: rects.count)
+        let adjacent: (CGRect, CGRect) -> Bool = { a, b in    // b follows a across one gap
+            gap > 0.001 && abs(b[keyPath: lo] - a[keyPath: hi] - gap) < tol
+        }
+        var before = Array(repeating: 0, count: rects.count)
         for i in rects.indices.sorted(by: { rects[$0][keyPath: lo] < rects[$1][keyPath: lo] }) {
             for j in rects.indices where j != i && rects[j][keyPath: hi] <= rects[i][keyPath: lo] + tol {
-                let adjacentGap = gap > 0.001 && abs(rects[i][keyPath: lo] - rects[j][keyPath: hi] - gap) < tol
-                gaps[i] = max(gaps[i], gaps[j] + (adjacentGap ? 1 : 0))
+                before[i] = max(before[i], before[j] + (adjacent(rects[j], rects[i]) ? 1 : 0))
             }
         }
-        let total = CGFloat(gaps.max() ?? 0) * gap
-        let content = (from.1 - from.0) - total
-        let newContent = (to.1 - to.0) - total
-        guard content > 0.01, newContent > 0.01 else { return nil }
-        let f = newContent / content
-        return rects.indices.map { i in
-            let fixed = CGFloat(gaps[i]) * gap
-            let a = to.0 + (rects[i][keyPath: lo] - from.0 - fixed) * f + fixed
-            return (a, a + (rects[i][keyPath: hi] - rects[i][keyPath: lo]) * f)
+        var after = Array(repeating: 0, count: rects.count)
+        for i in rects.indices.sorted(by: { rects[$0][keyPath: hi] > rects[$1][keyPath: hi] }) {
+            for j in rects.indices where j != i && rects[j][keyPath: lo] >= rects[i][keyPath: hi] - tol {
+                after[i] = max(after[i], after[j] + (adjacent(rects[i], rects[j]) ? 1 : 0))
+            }
         }
+        var result: [(CGFloat, CGFloat)] = []
+        for i in rects.indices {
+            let gaps = CGFloat(before[i] + after[i]) * gap
+            let content = (from.1 - from.0) - gaps
+            let newContent = (to.1 - to.0) - gaps
+            guard content > 0.01, newContent > 0.01 else { return nil }
+            let f = newContent / content
+            let fixed = CGFloat(before[i]) * gap
+            let a = to.0 + (rects[i][keyPath: lo] - from.0 - fixed) * f + fixed
+            result.append((a, a + (rects[i][keyPath: hi] - rects[i][keyPath: lo]) * f))
+        }
+        return result
     }
 
     // MARK: - Helpers

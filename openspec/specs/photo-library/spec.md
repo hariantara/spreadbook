@@ -160,6 +160,10 @@ Thumbnails SHALL be draggable onto the spread editor, the spread strip and the b
 - **WHEN** the user double-clicks an unused thumbnail while a spread with 3 photos is selected
 - **THEN** the photo is added to that spread, which now has 4 photos
 
+#### Scenario: Double-click a selection
+- **WHEN** 11 photos are selected and the user double-clicks one of them while an empty spread is selected
+- **THEN** all 11 photos are added to that spread and stay selected
+
 #### Scenario: Full spread
 - **WHEN** the selected spread already holds 14 photos and the user double-clicks another photo
 - **THEN** the photo is not added and "A spread can hold up to 14 photos." is shown
