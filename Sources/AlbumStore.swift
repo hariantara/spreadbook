@@ -67,6 +67,13 @@ final class AlbumStore {
                 }
             }
         }
+        // Test hook: SPREADBOOK_TEST_OPEN="/x.spreadbook" opens that album a few seconds after launch, as File ▸ Open does.
+        if let path = ProcessInfo.processInfo.environment["SPREADBOOK_TEST_OPEN"] {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                openAfterConfirming(URL(fileURLWithPath: path))
+            }
+        }
         #endif
         if let data = try? Data(contentsOf: Self.autosaveURL),
            let state = try? JSONDecoder().decode(AutosaveState.self, from: data) {
@@ -453,7 +460,10 @@ final class AlbumStore {
         while i < remaining.count {
             var size = min(max(1, pattern[step % pattern.count]), remaining.count - i)
             // Don't leave a single photo alone at the end when designing multi-photo spreads.
-            if target > 2, remaining.count - (i + size) == 1 { size += 1 }
+            // Never go over the per-spread limit: take one fewer instead, leaving two.
+            if target > 2, remaining.count - (i + size) == 1 {
+                size += size < Spread.maxPhotos ? 1 : -1
+            }
             let chunk = remaining[i..<(i + size)]
             newSpreads.append(Spread(placements: chunk.map { Placement(photoID: $0.id) }))
             i += size
@@ -722,7 +732,32 @@ final class AlbumStore {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [Self.fileType]
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url { open(url) }
+        if panel.runModal() == .OK, let url = panel.url { openAfterConfirming(url) }
+    }
+
+    /// Opens an album, first offering to save unsaved changes to the current one.
+    func openAfterConfirming(_ url: URL) {
+        if confirmDiscardChanges() { open(url) }
+    }
+
+    /// Asks whether to save unsaved work before it is replaced. Returns false to cancel.
+    func confirmDiscardChanges() -> Bool {
+        guard isDirty, !(project.photos.isEmpty && project.spreads.isEmpty) else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Do you want to save the changes to “\(currentFileURL?.deletingPathExtension().lastPathComponent ?? "Untitled Album")”?"
+        alert.informativeText = "Your changes will be lost if you don't save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Don't Save")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            save()
+            return !isDirty   // Save As was cancelled or failed: keep the current album open.
+        case .alertThirdButtonReturn:
+            return true
+        default:
+            return false
+        }
     }
 
     func open(_ url: URL) {
