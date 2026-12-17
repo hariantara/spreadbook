@@ -8,6 +8,18 @@ A native macOS album designer for photographers: import photos, auto-design spre
 
 ## Screenshots
 
+**Resize several photos together.** Select photos on a spread (⌘-click, ⌘A, or drag a box on empty space) and one box with handles appears around them.
+
+![Two photos selected on the right page with one box and handles around them](docs/screenshots/group-select.png)
+
+Drag a handle and the whole group stretches; the gap between the photos stays the same. Here the two photos were stretched up and down to the safe zone.
+
+![The same two photos stretched to the full page height with the gap unchanged](docs/screenshots/group-resize.png)
+
+**Select several photos in the library** with ⌘-click, ⇧-click, ⌘A or by dragging a box, then drag them onto a spread together.
+
+![Four photos selected in the Photos panel with a blue outline](docs/screenshots/library-select.png)
+
 **Drag a photo onto another to swap them.** A preview follows the pointer and the frame it will swap with is highlighted.
 
 ![Dragging a photo onto another frame on the spread to swap them](docs/screenshots/drag-to-swap.png)
@@ -71,6 +83,7 @@ What the app does is written down as behaviour specs with [OpenSpec](https://git
 | [export](openspec/specs/export/spec.md) | Export formats, ranges, single pages, file names and pixel sizes |
 | [project-files](openspec/specs/project-files/spec.md) | Saving, opening, autosave and undo |
 | [app-updates](openspec/specs/app-updates/spec.md) | Checking for and installing new versions (Sparkle) |
+| [release-process](openspec/specs/release-process/spec.md) | Versioning, DMG, signed update feed and the signing key |
 
 Finished changes are kept in [`openspec/changes/archive/`](openspec/changes/archive/). To plan a new change, run `/opsx:propose "<idea>"` in Claude Code, or `openspec new change <name>`; check specs with `openspec validate --all --strict`.
 
@@ -91,12 +104,7 @@ SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" NOTARY_PROFILE=sprea
 
 ## Publishing a release
 
-1. Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `project.yml`, commit, and tag `vX.Y.Z`.
-2. `./scripts/build-dmg.sh`
-3. Write the release notes as a short HTML file, then `./scripts/make-appcast.sh dist/Spreadbook-X.Y.Z.dmg notes.html` → `dist/appcast.xml`
-4. Create the GitHub release `vX.Y.Z` with **both** `dist/Spreadbook-X.Y.Z.dmg` and `dist/appcast.xml` attached.
-
-The app reads `https://github.com/hariantara/spreadbook/releases/latest/download/appcast.xml`, so the newest release must have `appcast.xml`. Updates are signed with the Sparkle key in the maintainer's Keychain (made once with Sparkle's `generate_keys`). **Keep a backup** of it (`build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys -x <file>`, then store the file somewhere safe): without it, existing installs can't be sent updates.
+See [docs/releasing.md](docs/releasing.md): version bump, DMG, the signed update feed (`appcast.xml`), the signing key and how to back it up, and testing an update locally. Every version is listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Installing an unsigned build (for testers)
 
