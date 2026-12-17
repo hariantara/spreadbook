@@ -319,6 +319,7 @@ struct InspectorView: View {
                 Text("• Click a photo to select it. Drag inside it to choose the crop.")
                 Text("• Drag the square handles to resize. Photos next to it adjust too; hold ⇧ to resize only this one.")
                 Text("• ⌥-drag a photo to move its frame.")
+                Text("• Drag a photo onto another one on the spread to swap them.")
                 Text("• Drag photos from the left onto a frame to replace it, or onto empty space to add.")
                 Text("• ⌘L tries the next layout. ⌘← / ⌘→ switch spreads. Delete removes the selected photo.")
             }

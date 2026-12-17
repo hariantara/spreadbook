@@ -24,6 +24,14 @@ struct Photo: Identifiable, Codable, Hashable {
     }
 }
 
+/// A frame being dragged over another one to swap them. Points are in the spread canvas's coordinates.
+struct SwapDrag: Equatable {
+    var spreadID: UUID
+    var source: Int
+    var target: Int?
+    var location: CGPoint
+}
+
 /// A photo placed on a spread. Focus (0...1) chooses which part of the photo stays visible when cropped.
 struct Placement: Identifiable, Codable, Hashable {
     var id: UUID = UUID()

@@ -537,11 +537,18 @@ struct SpreadCanvas: View {
 
     @State private var resizeStart: [CGRect]?
 
+    /// Coordinate space of the spread, in screen points from its top-left corner.
+    static let space = "SpreadCanvas"
+
     var body: some View {
         let s = store.project.settings
         let size = CGSize(width: s.spreadSize.width * scale, height: s.spreadSize.height * scale)
         let frames = store.frames(for: spread)
         let items = Array(zip(spread.placements, frames))
+        let screenFrames = frames.map {
+            CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale)
+        }
+        let swap = interactive ? store.swapDrag.flatMap { $0.spreadID == spread.id ? $0 : nil } : nil
 
         ZStack(alignment: .topLeading) {
             Rectangle()
@@ -562,8 +569,10 @@ struct SpreadCanvas: View {
                 if let photo = store.photo(placement.photoID) {
                     let frameSize = CGSize(width: frame.width * scale, height: frame.height * scale)
                     PlacementView(spreadID: spread.id, placement: placement, photo: photo,
-                                  size: frameSize, interactive: interactive, index: index, scale: scale)
+                                  size: frameSize, interactive: interactive, index: index, scale: scale,
+                                  canvasFrames: screenFrames)
                         .frame(width: frameSize.width, height: frameSize.height)
+                        .opacity(swap?.source == index ? 0.4 : 1)
                         .position(x: frame.midX * scale, y: frame.midY * scale)
                 }
             }
@@ -618,6 +627,32 @@ struct SpreadCanvas: View {
                 resizeHandles(frame: frames[index], index: index, settings: s)
             }
 
+            // Drag-to-swap: highlight the target frame and float the dragged photo under the pointer
+            if let swap {
+                if let t = swap.target, screenFrames.indices.contains(t) {
+                    let r = screenFrames[t]
+                    Rectangle()
+                        .fill(Color.accentColor.opacity(0.15))
+                        .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 3))
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                        .allowsHitTesting(false)
+                }
+                if spread.placements.indices.contains(swap.source),
+                   let photo = store.photo(spread.placements[swap.source].photoID) {
+                    let longest: CGFloat = 120
+                    let w = photo.aspect >= 1 ? longest : longest * photo.aspect
+                    let h = photo.aspect >= 1 ? longest / photo.aspect : longest
+                    ThumbnailView(url: photo.url, maxPixel: ThumbnailLoader.bucket(longest * 2), contentMode: .fit)
+                        .frame(width: w, height: h)
+                        .overlay(Rectangle().strokeBorder(Color.white, lineWidth: 2))
+                        .shadow(radius: 6)
+                        .opacity(0.9)
+                        .position(swap.location)
+                        .allowsHitTesting(false)
+                }
+            }
+
             if spread.placements.isEmpty && spread.background == nil && interactive {
                 Text("Drag photos here")
                     .foregroundStyle(.secondary)
@@ -627,6 +662,7 @@ struct SpreadCanvas: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .clipped()
+        .coordinateSpace(.named(SpreadCanvas.space))
         .dropDestination(for: String.self) { items, _ in
             guard interactive else { return false }
             let ids = items.compactMap(UUID.init(uuidString:))
@@ -677,7 +713,6 @@ extension SpreadCanvas {
                 .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1.5))
                 .frame(width: 10, height: 10)
                 .contentShape(Rectangle().inset(by: -5))
-                .position(x: x, y: y)
                 .onHover { inside in
                     if inside { Self.cursor(for: edges).push() } else { NSCursor.pop() }
                 }
@@ -703,6 +738,8 @@ extension SpreadCanvas {
                             store.activeFrameIndex = nil
                         }
                 )
+                // Position last so only the handle itself, not the whole spread, takes the drag.
+                .position(x: x, y: y)
         }
     }
 
@@ -722,8 +759,10 @@ struct PlacementView: View {
     let interactive: Bool
     let index: Int
     let scale: CGFloat
+    /// Every frame on the spread in canvas coordinates, used to find a drop target when swapping.
+    var canvasFrames: [CGRect] = []
 
-    private enum DragMode { case crop(CGPoint), move([CGRect]) }
+    private enum DragMode { case crop(CGPoint), move([CGRect]), swap(CGPoint) }
     @State private var dragMode: DragMode?
     @State private var isTargeted = false
 
@@ -766,7 +805,7 @@ struct PlacementView: View {
         }
         .onTapGesture { store.selectedPlacementID = placement.id }
         .gesture(
-            DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            DragGesture(minimumDistance: 3, coordinateSpace: .named(SpreadCanvas.space))
                 .onChanged { value in
                     if dragMode == nil {
                         store.selectedPlacementID = placement.id
@@ -779,7 +818,19 @@ struct PlacementView: View {
                             dragMode = .crop(CGPoint(x: placement.focusX, y: placement.focusY))
                         }
                     }
+                    // Dragging a photo out of its frame switches from cropping to swapping.
+                    if case .crop(let start) = dragMode, index >= 0, canvasFrames.indices.contains(index),
+                       !canvasFrames[index].contains(value.location) {
+                        store.updatePlacement(spreadID: spreadID, placementID: placement.id, undoable: false) {
+                            $0.focusX = start.x
+                            $0.focusY = start.y
+                        }
+                        dragMode = .swap(start)
+                    }
                     switch dragMode {
+                    case .swap:
+                        let target = canvasFrames.indices.last { $0 != index && canvasFrames[$0].contains(value.location) }
+                        store.swapDrag = SwapDrag(spreadID: spreadID, source: index, target: target, location: value.location)
                     case .crop(let start):
                         let overX = ir.width - size.width, overY = ir.height - size.height
                         var fx = start.x, fy = start.y
@@ -800,6 +851,12 @@ struct PlacementView: View {
                     }
                 }
                 .onEnded { _ in
+                    if case .swap = dragMode, let swap = store.swapDrag, let target = swap.target {
+                        // Undo was recorded when the drag started.
+                        store.swapPlacements(spreadID: spreadID, swap.source, target, undoable: false)
+                        store.selectedPlacementID = placement.id
+                    }
+                    store.swapDrag = nil
                     dragMode = nil
                     store.activeFrameIndex = nil
                 }

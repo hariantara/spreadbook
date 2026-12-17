@@ -32,6 +32,8 @@ final class AlbumStore {
     var selectedBinID: UUID?
     /// The frame being moved or resized right now (for alignment guides).
     var activeFrameIndex: Int?
+    /// A photo being dragged onto another frame to swap places with it.
+    var swapDrag: SwapDrag?
 
     private(set) var usageCount: [UUID: Int] = [:]
     private(set) var userTemplates: [UserTemplate] = TemplateLibrary.load()
@@ -611,6 +613,20 @@ final class AlbumStore {
         let pj = pi + delta
         guard project.spreads[si].placements.indices.contains(pj) else { return }
         mutate { $0.spreads[si].placements.swapAt(pi, pj) }
+    }
+
+    /// Swaps two photos on a spread: each takes the other's frame, keeping its own crop and style.
+    /// The frames stay where they are, even when an automatic layout would pick a new arrangement
+    /// for the new photo order.
+    func swapPlacements(spreadID: UUID, _ a: Int, _ b: Int, undoable: Bool = true) {
+        guard a != b, let si = project.spreads.firstIndex(where: { $0.id == spreadID }),
+              project.spreads[si].placements.indices.contains(a),
+              project.spreads[si].placements.indices.contains(b) else { return }
+        let before = frames(for: project.spreads[si])
+        mutate(undoable: undoable) { $0.spreads[si].placements.swapAt(a, b) }
+        if before.count == project.spreads[si].placements.count, frames(for: project.spreads[si]) != before {
+            mutate(undoable: false) { $0.spreads[si].customFrames = before }
+        }
     }
 
     /// Moves a photo to the previous/next spread, creating a new spread at the end if needed.
