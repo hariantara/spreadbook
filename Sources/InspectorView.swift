@@ -81,6 +81,10 @@ struct InspectorView: View {
                         set: { v in var n = s; n.colorProfile = v; store.applySettings(n) })) {
                         ForEach(ColorProfile.allCases) { Text($0.title).tag($0) }
                     }
+                    Toggle("Fill the whole spread", isOn: Binding(
+                        get: { s.fillSpread },
+                        set: { v in var n = s; n.fillSpread = v; store.applySettings(n) }))
+                        .help("Photos cover the spread edge to edge: no margins, no gaps, cropped to fill")
                     Picker("Units", selection: Binding(
                         get: { s.units },
                         set: { v in var n = s; n.units = v; store.applySettings(n) })) {
@@ -274,7 +278,7 @@ struct InspectorView: View {
                 Button(isBackground ? "Remove Background" : "Remove from Spread", role: .destructive) {
                     store.removePlacement(spreadID: spread.id, placementID: placement.id)
                 }
-                .keyboardShortcut(.delete, modifiers: [])
+                .help("Remove this photo from the spread (Delete)")
             }
         } label: {
             Text("Photo").font(.headline)
@@ -321,6 +325,7 @@ struct InspectorView: View {
                 Text("• ⌥-drag a photo to move its frame.")
                 Text("• Drag a photo onto another one on the spread to swap them.")
                 Text("• Drag photos from the left onto a frame to replace it, or onto empty space to add.")
+                Text("• In the library, ⌘-click, ⇧-click, ⌘A or drag a box to select several photos, then drag them onto a spread. Delete removes them from the album.")
                 Text("• ⌘L tries the next layout. ⌘← / ⌘→ switch spreads. Delete removes the selected photo.")
             }
             .font(.caption)

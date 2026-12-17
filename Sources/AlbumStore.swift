@@ -18,7 +18,17 @@ final class AlbumStore {
     static let maxZoom: CGFloat = 6
     /// Pointer tool in the editor: select and edit photos, or the hand to move around.
     var tool: EditorTool = .select
-    var selectedPlacementID: UUID?
+    var selectedPlacementID: UUID? {
+        didSet { if selectedPlacementID != nil { keyboardArea = .spread } }
+    }
+    /// Photos selected in the library (for dragging several at once, Delete and ⌘A).
+    var librarySelection: Set<UUID> = []
+    /// Where the last click was, so Delete knows whether it means library photos or the spread photo.
+    var keyboardArea: KeyboardArea = .spread
+    /// Library filter: only photos not yet placed on any spread.
+    var libraryShowsUnusedOnly = false
+    @ObservationIgnored private var libraryAnchor: UUID?
+    @ObservationIgnored private var keyMonitor: Any?
     var currentFileURL: URL?
     var isDirty = false
     var isImporting = false
@@ -56,6 +66,7 @@ final class AlbumStore {
 
     init() {
         AlbumStore.current = self
+        installKeyMonitor()
         #if DEBUG
         // Test hook: SPREADBOOK_TEST_IMPORT="/a:/b" imports each folder in turn, like dropping them one by one.
         if let list = ProcessInfo.processInfo.environment["SPREADBOOK_TEST_IMPORT"] {
@@ -243,7 +254,11 @@ final class AlbumStore {
 
     /// Creates a new spread after the given one, holding the dropped photos.
     func createSpread(with photoIDs: [UUID], after index: Int) {
-        let ids = Array(photoIDs.filter { photoIndex[$0] != nil }.prefix(Spread.maxPhotos))
+        let valid = photoIDs.filter { photoIndex[$0] != nil }
+        if valid.count > Spread.maxPhotos {
+            showStatus("A spread can hold up to \(Spread.maxPhotos) photos. The first \(Spread.maxPhotos) were added.")
+        }
+        let ids = Array(valid.prefix(Spread.maxPhotos))
         let spread = Spread(placements: ids.map { Placement(photoID: $0) })
         let at = min(index + 1, project.spreads.count)
         mutate { $0.spreads.insert(spread, at: at) }
@@ -297,6 +312,10 @@ final class AlbumStore {
         if let pid = selectedPlacementID, selectedPlacement == nil, !project.spreads.isEmpty {
             _ = pid
             selectedPlacementID = nil
+        }
+        if !librarySelection.isEmpty {
+            let kept = librarySelection.filter { photoIndex[$0] != nil }
+            if kept.count != librarySelection.count { librarySelection = kept }
         }
         if layoutCache.count > 500 { layoutCache.removeAll() }
         isDirty = true
@@ -436,13 +455,115 @@ final class AlbumStore {
     }
 
     func removePhotoFromLibrary(_ photoID: UUID) {
+        removePhotosFromLibrary([photoID])
+    }
+
+    /// Takes photos out of the album and off every spread, as one undo step. Files on disk are not touched.
+    func removePhotosFromLibrary(_ photoIDs: Set<UUID>) {
+        guard !photoIDs.isEmpty else { return }
         mutate { p in
-            p.photos.removeAll { $0.id == photoID }
+            p.photos.removeAll { photoIDs.contains($0.id) }
             for i in p.spreads.indices {
-                p.spreads[i].placements.removeAll { $0.photoID == photoID }
-                if p.spreads[i].background?.photoID == photoID { p.spreads[i].background = nil }
+                let before = p.spreads[i].placements.count
+                p.spreads[i].placements.removeAll { photoIDs.contains($0.photoID) }
+                if p.spreads[i].placements.count != before {
+                    p.spreads[i].variant = 0
+                    p.spreads[i].customFrames = nil
+                }
+                if let bg = p.spreads[i].background, photoIDs.contains(bg.photoID) { p.spreads[i].background = nil }
             }
         }
+        librarySelection.subtract(photoIDs)
+        if photoIDs.count > 1 { showStatus("Removed \(photoIDs.count) photos from the album.") }
+    }
+
+    // MARK: - Library selection
+
+    /// The photos the library shows right now, in order (bin and Unused filter applied).
+    var visibleLibraryPhotos: [Photo] {
+        let inBin = selectedBinID.map { b in project.photos.filter { $0.binID == b } } ?? project.photos
+        return libraryShowsUnusedOnly ? inBin.filter { (usageCount[$0.id] ?? 0) == 0 } : inBin
+    }
+
+    /// Click: select only this photo. ⌘-click: add or remove it. ⇧-click: select the range from the last click.
+    func clickLibraryPhoto(_ id: UUID, modifiers: NSEvent.ModifierFlags) {
+        keyboardArea = .library
+        // A "tap" while the button is still held is the start of a drag, not a click: keep the selection.
+        if NSEvent.pressedMouseButtons & 1 != 0 { return }
+        if modifiers.contains(.shift), let anchor = libraryAnchor {
+            let ids = visibleLibraryPhotos.map(\.id)
+            if let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: id) {
+                let range = Set(ids[min(a, b)...max(a, b)])
+                librarySelection = modifiers.contains(.command) ? librarySelection.union(range) : range
+                return
+            }
+        }
+        if modifiers.contains(.command) {
+            if librarySelection.contains(id) { librarySelection.remove(id) } else { librarySelection.insert(id) }
+        } else {
+            librarySelection = [id]
+        }
+        libraryAnchor = id
+    }
+
+    /// Escape: clears the library selection when the library is in use, otherwise deselects the spread photo.
+    var canDeselect: Bool {
+        (keyboardArea == .library && !librarySelection.isEmpty) || selectedPlacementID != nil
+    }
+
+    func deselect() {
+        if keyboardArea == .library, !librarySelection.isEmpty { clearLibrarySelection() } else { selectedPlacementID = nil }
+    }
+
+    func selectAllLibraryPhotos() {
+        keyboardArea = .library
+        librarySelection = Set(visibleLibraryPhotos.map(\.id))
+    }
+
+    func clearLibrarySelection() {
+        librarySelection = []
+        libraryAnchor = nil
+    }
+
+    /// The photos a drag or menu command on `id` acts on: the whole selection if `id` is part of it.
+    func libraryPhotosActedOn(_ id: UUID) -> [UUID] {
+        guard librarySelection.contains(id), librarySelection.count > 1 else { return [id] }
+        return visibleLibraryPhotos.map(\.id).filter { librarySelection.contains($0) }
+    }
+
+    // MARK: - Keyboard
+
+    /// Delete and ⌘A act on the library or the spread, depending on where the user last clicked.
+    /// Text fields and sheets keep their usual behaviour.
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated {
+                AlbumStore.current?.handleKey(event) == true ? nil : event
+            }
+        }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard let window = event.window, window === NSApp.mainWindow, window.attachedSheet == nil,
+              NSApp.modalWindow == nil, !(window.firstResponder is NSText) else { return false }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let deleteKey = event.keyCode == 51 || event.keyCode == 117   // Delete, Forward Delete
+        if deleteKey, mods.isEmpty || mods == .command {
+            if keyboardArea == .library, !librarySelection.isEmpty {
+                removePhotosFromLibrary(librarySelection)
+                return true
+            }
+            if let spread = selectedSpread, let id = selectedPlacementID {
+                removePlacement(spreadID: spread.id, placementID: id)
+                return true
+            }
+            return false
+        }
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "a", keyboardArea == .library {
+            selectAllLibraryPhotos()
+            return true
+        }
+        return false
     }
 
     // MARK: - Auto design
@@ -582,8 +703,13 @@ final class AlbumStore {
     }
 
     func addPhotoToCurrentSpread(_ photoID: UUID) {
+        addPhotosToCurrentSpread([photoID])
+    }
+
+    func addPhotosToCurrentSpread(_ photoIDs: [UUID]) {
+        guard !photoIDs.isEmpty else { return }
         if selectedSpreadID == nil { addEmptySpread() }
-        if let id = selectedSpreadID { addPhotos([photoID], to: id) }
+        if let id = selectedSpreadID { addPhotos(photoIDs, to: id) }
     }
 
     /// Puts a photo into an existing frame. If the photo is already elsewhere on the same spread, the two swap.
@@ -698,6 +824,8 @@ final class AlbumStore {
         currentFileURL = nil
         selectedSpreadID = nil
         selectedPlacementID = nil
+        clearLibrarySelection()
+        selectedBinID = nil
         isDirty = false
     }
 
@@ -766,6 +894,8 @@ final class AlbumStore {
             undoStack.removeAll(); redoStack.removeAll(); updateUndoFlags()
             selectedSpreadID = nil
             selectedPlacementID = nil
+            clearLibrarySelection()
+            selectedBinID = nil
             project = loaded
             currentFileURL = url
             isDirty = false

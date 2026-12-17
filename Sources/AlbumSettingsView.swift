@@ -268,8 +268,10 @@ struct SpecForm: View {
                 Text("The edge the lab cuts off. Photos touching the edge are extended over it. Inside trim is lost in the binding.")
             }
 
-            Section("Design") {
+            Section {
+                Toggle("Fill the whole spread (edge to edge)", isOn: $settings.fillSpread)
                 LengthField(label: "Space between photos", inches: $settings.gap, unit: unit, dpi: dpi)
+                    .disabled(settings.fillSpread)
                 Stepper("Photos per spread (Auto Design): \(settings.photosPerSpread)",
                         value: $settings.photosPerSpread, in: 1...Spread.maxPhotos)
                 ColorPicker("Background color", selection: colorBinding, supportsOpacity: false)
@@ -278,6 +280,12 @@ struct SpecForm: View {
                 }
                 let (w, h) = Exporter.pixelSize(settings.sanitized())
                 LabeledContent("Exported spread", value: "\(w) × \(h) px, \(settings.colorProfile.title) JPEG")
+            } header: {
+                Text("Design")
+            } footer: {
+                if settings.fillSpread {
+                    Text("Photos cover the whole spread with no margins or gaps, and are cropped to fill. Photos at the edges run over the trim.")
+                }
             }
         }
         .formStyle(.grouped)

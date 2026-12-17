@@ -82,9 +82,9 @@ struct AppCommands: Commands {
             Button("Next Spread") { store.selectAdjacentSpread(1) }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
             Divider()
-            Button("Deselect Photo") { store.selectedPlacementID = nil }
+            Button("Deselect") { store.deselect() }
                 .keyboardShortcut(.escape, modifiers: [])
-                .disabled(store.selectedPlacementID == nil)
+                .disabled(!store.canDeselect)
             Divider()
             Button("Album Settings…") { store.showSettings = true }
                 .keyboardShortcut(",", modifiers: [.command, .shift])

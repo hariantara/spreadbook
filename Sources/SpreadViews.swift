@@ -146,7 +146,7 @@ struct SpreadEditorView: View {
         ZStack {
             Color(nsColor: .underPageBackgroundColor)
                 .contentShape(Rectangle())
-                .onTapGesture { store.selectedPlacementID = nil }
+                .onTapGesture { store.selectedPlacementID = nil; store.keyboardArea = .spread }
             if let spread = store.selectedSpread, let index = store.selectedSpreadIndex {
                 GeometryReader { geo in
                     let settings = store.project.settings
@@ -403,7 +403,7 @@ private struct BackgroundDropWell: View {
         .overlay(Capsule().strokeBorder(isTargeted ? Color.accentColor : .secondary.opacity(0.4),
                                         style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         .dropDestination(for: String.self) { items, _ in
-            guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
+            guard let id = PhotoDrag.ids(from: items).first else { return false }
             store.setBackground(id, on: spread.id)
             return true
         } isTargeted: { isTargeted = $0 }
@@ -459,7 +459,7 @@ private struct NewSpreadDropZone: View {
             .contentShape(Rectangle())
             .onTapGesture { store.addEmptySpread() }
             .dropDestination(for: String.self) { items, _ in
-                let ids = items.compactMap(UUID.init(uuidString:))
+                let ids = PhotoDrag.ids(from: items)
                 guard !ids.isEmpty else { return false }
                 store.createSpread(with: ids, after: afterIndex)
                 return true
@@ -554,7 +554,7 @@ struct SpreadCanvas: View {
             Rectangle()
                 .fill(Color(cgColor: s.background.cgColor))
                 .frame(width: size.width, height: size.height)
-                .onTapGesture { store.selectedPlacementID = nil }
+                .onTapGesture { store.selectedPlacementID = nil; store.keyboardArea = .spread }
                 .allowsHitTesting(interactive)
 
             if let bg = spread.background, let photo = store.photo(bg.photoID) {
@@ -665,7 +665,7 @@ struct SpreadCanvas: View {
         .coordinateSpace(.named(SpreadCanvas.space))
         .dropDestination(for: String.self) { items, _ in
             guard interactive else { return false }
-            let ids = items.compactMap(UUID.init(uuidString:))
+            let ids = PhotoDrag.ids(from: items)
             guard !ids.isEmpty else { return false }
             store.addPhotos(ids, to: spread.id)
             return true
@@ -862,10 +862,10 @@ struct PlacementView: View {
                 }
         )
         .dropDestination(for: String.self) { items, _ in
-            let ids = items.compactMap(UUID.init(uuidString:))
+            let ids = PhotoDrag.ids(from: items)
             guard let id = ids.first else { return false }
-            if index < 0 {
-                // Dropping on the background adds photos in frames on top of it.
+            if index < 0 || ids.count > 1 {
+                // Dropping on the background, or dropping several photos, adds them in new frames.
                 store.addPhotos(ids, to: spreadID)
             } else {
                 store.replacePhoto(spreadID: spreadID, placementID: placement.id, with: id)
@@ -923,13 +923,7 @@ struct SpreadStripView: View {
                         SpreadThumbCell(index: index, spread: spread)
                             .id(spread.id)
                     }
-                    Button { store.addEmptySpread() } label: {
-                        Image(systemName: "plus")
-                            .font(.title2)
-                            .frame(width: 56, height: 80)
-                    }
-                    .buttonStyle(.bordered)
-                    .help("Add an empty spread")
+                    StripAddButton()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -967,7 +961,7 @@ private struct SpreadThumbCell: View {
         .contentShape(Rectangle())
         .onTapGesture { store.selectSpread(spread.id) }
         .dropDestination(for: String.self) { items, _ in
-            let ids = items.compactMap(UUID.init(uuidString:))
+            let ids = PhotoDrag.ids(from: items)
             guard !ids.isEmpty else { return false }
             store.addPhotos(ids, to: spread.id)
             return true
@@ -978,5 +972,32 @@ private struct SpreadThumbCell: View {
             Divider()
             Button("Delete Spread", role: .destructive) { store.deleteSpread(spread.id) }
         }
+    }
+}
+
+/// The + at the end of the spread strip: click for an empty spread, or drop photos on it for a new spread.
+private struct StripAddButton: View {
+    @Environment(AlbumStore.self) private var store
+    @State private var isTargeted = false
+
+    var body: some View {
+        Button { store.addEmptySpread() } label: {
+            Image(systemName: "plus")
+                .font(.title2)
+                .frame(width: 56, height: 80)
+        }
+        .buttonStyle(.bordered)
+        .overlay {
+            if isTargeted {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 3)
+            }
+        }
+        .help("Add an empty spread, or drop photos here for a new spread")
+        .dropDestination(for: String.self) { items, _ in
+            let ids = PhotoDrag.ids(from: items)
+            guard !ids.isEmpty else { return false }
+            store.createSpread(with: ids, after: store.project.spreads.count - 1)
+            return true
+        } isTargeted: { isTargeted = $0 }
     }
 }

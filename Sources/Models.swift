@@ -25,6 +25,21 @@ struct Photo: Identifiable, Codable, Hashable {
 }
 
 /// A frame being dragged over another one to swap them. Points are in the spread canvas's coordinates.
+/// Which part of the window Delete and ⌘A apply to.
+enum KeyboardArea { case library, spread }
+
+/// Photos dragged out of the library. Several photos travel as one string of IDs, one per line.
+enum PhotoDrag {
+    static func payload(_ ids: [UUID]) -> String { ids.map(\.uuidString).joined(separator: "\n") }
+
+    static func ids(from items: [String]) -> [UUID] {
+        var seen = Set<UUID>()
+        return items.flatMap { $0.split(whereSeparator: \.isNewline) }
+            .compactMap { UUID(uuidString: String($0).trimmingCharacters(in: .whitespaces)) }
+            .filter { seen.insert($0).inserted }
+    }
+}
+
 struct SwapDrag: Equatable {
     var spreadID: UUID
     var source: Int
@@ -231,6 +246,9 @@ struct AlbumSettings: Codable, Hashable {
     var gap: Double = 0.15
     /// When false, layouts may run across the center fold ("full spread" layouts).
     var avoidGutter: Bool = true
+    /// Edge to edge: layouts ignore the safe zone and the space between photos and always crop to
+    /// fill, so photos cover the whole spread (and are extended over the trim when exported).
+    var fillSpread: Bool = false
     var photosPerSpread: Int = 3
     var background: RGBColor = .white
 
@@ -245,7 +263,7 @@ struct AlbumSettings: Codable, Hashable {
 
     /// A key that changes whenever the generated layouts would change.
     var layoutKey: String {
-        "\(pageWidth)|\(pageHeight)|\(safeOuter)|\(safeTopBottom)|\(insideMargin)|\(gap)|\(avoidGutter)"
+        "\(pageWidth)|\(pageHeight)|\(safeOuter)|\(safeTopBottom)|\(insideMargin)|\(gap)|\(avoidGutter)|\(fillSpread)"
     }
 
     init() {}
@@ -253,7 +271,7 @@ struct AlbumSettings: Codable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case pageWidth, pageHeight, dpi, units, colorProfile, safeOuter, safeTopBottom, safeInside
         case trimOuter, trimTopBottom, trimInside, startsWith, endsWith
-        case gap, avoidGutter, photosPerSpread, background
+        case gap, avoidGutter, fillSpread, photosPerSpread, background
     }
     private enum LegacyKeys: String, CodingKey { case margin, bleed }
 
@@ -278,6 +296,7 @@ struct AlbumSettings: Codable, Hashable {
         endsWith = try c.decodeIfPresent(SpreadEnd.self, forKey: .endsWith) ?? d.endsWith
         gap = try c.decodeIfPresent(Double.self, forKey: .gap) ?? d.gap
         avoidGutter = try c.decodeIfPresent(Bool.self, forKey: .avoidGutter) ?? d.avoidGutter
+        fillSpread = try c.decodeIfPresent(Bool.self, forKey: .fillSpread) ?? d.fillSpread
         photosPerSpread = try c.decodeIfPresent(Int.self, forKey: .photosPerSpread) ?? d.photosPerSpread
         background = try c.decodeIfPresent(RGBColor.self, forKey: .background) ?? d.background
     }

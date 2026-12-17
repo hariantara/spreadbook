@@ -274,7 +274,7 @@ The app SHALL move a photo, with its crop and design, to the end of the previous
 - **THEN** the photo stays where it is and "That spread already has 14 photos." is shown
 
 ### Requirement: Delete key removes the selected photo
-The app SHALL remove the selected photo from its spread when the user presses Delete, or remove the background when the background is selected, using the Photo panel's Remove from Spread / Remove Background action.
+When a photo on the spread is selected and the user last clicked on the spread (not in the Photos panel), Delete or Forward Delete SHALL remove that photo from its spread, or remove the background when the background is selected. This SHALL work whether or not the Photo section of the side panel is open, and SHALL NOT act while the user is typing in a text field or a sheet is open.
 
 #### Scenario: Delete a framed photo
 - **WHEN** a framed photo is selected and the user presses Delete
@@ -283,6 +283,14 @@ The app SHALL remove the selected photo from its spread when the user presses De
 #### Scenario: Delete the background
 - **WHEN** the background photo is selected and the user presses Delete
 - **THEN** the spread's background is removed
+
+#### Scenario: Photo section collapsed
+- **WHEN** the Photo section of the side panel is collapsed, a photo is selected and the user presses Delete
+- **THEN** the photo is removed from the spread
+
+#### Scenario: Typing in a field
+- **WHEN** the user is editing a number in a field and presses Delete
+- **THEN** a character is deleted and no photo is removed
 
 ### Requirement: Edits are undoable
 The app SHALL record every spread-editing action (adding, replacing, removing, swapping, moving between spreads, setting or removing a background, resizing, moving, exact field changes) so that Undo (⌘Z) reverts it and Redo (⇧⌘Z) reapplies it, keeping up to 100 undo steps.

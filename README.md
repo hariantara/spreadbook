@@ -32,6 +32,8 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - **Saved presets** for your lab's specs, with import/export to share them
 - **Album Info** panel, color profile (sRGB, Adobe RGB, Display P3) and units
 - Up to 14 photos per spread
+- **Select several photos** in the Photos panel: ⌘-click, ⇧-click, ⌘A, or drag a box across them. Drag the selection onto a spread (or the **+** in the spread strip) to add them all at once; press Delete to remove them from the album
+- **Fill the whole spread** (Album Preferences): edge-to-edge layouts with no margins or gaps, photos cropped to fill and run over the trim
 - Layout strip above the spread: **Match photo order**, **Rearrange photos**, and **My templates** (Save as Template)
 - Hand tool (toolbar, or press H; V for the select tool): drag the page left/right to go to the next/previous spread, or drag to move around when zoomed in. Two-finger or three-finger trackpad swipes and the mouse scroll wheel also switch spreads
 - The layout rows and the spread strip scroll sideways with a mouse wheel or any trackpad / Magic Mouse swipe
@@ -44,7 +46,7 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - Up to 60 layouts for each spread (40 when it has a background photo), click to apply (⌘L / ⇧⌘L to cycle)
 - **Pages**: Auto (the default), both pages, the left or right page only, or across the whole spread
 - **Resize** with handles; photos next to it adjust and keep the same spacing (hold ⇧ to resize just one). ⌥-drag moves a frame. Edges snap to margins, the fold and other photos.
-- Drag photos onto a frame to replace it, or onto empty space to add; drag inside a frame to choose the crop; drag a photo out of its frame onto another one to swap them; zoom slider
+- Drag photos onto a frame to replace it, or onto empty space to add; drag inside a frame to choose the crop; drag a photo out of its frame onto another one to swap them; Delete removes the selected photo; zoom slider
 - Print-resolution warning (effective DPI) per photo
 - Bins: each folder you drop or import becomes a bin in the Photos panel (e.g. "Ceremony 120", "Reception 85"); click a bin to see only its photos. Right-click to rename, show in Finder, or remove
 - Export window: choose a folder; JPG (adjustable quality), TIFF, PNG, or one PDF with a page per spread; all spreads or a range like `1, 2, 5-7`; optionally split into single pages named by page number. Files are at the chosen DPI in the album's color profile with trim included (e.g. 12×12 in album → 7275×3675 px at 300 DPI)

@@ -41,8 +41,14 @@ enum LayoutEngine {
         let W = Double(s.spreadSize.width), H = Double(s.spreadSize.height)
         let pageW = W / 2
         let cap = min(pageW, H) / 3
-        let outer = min(s.safeOuter, cap), tb = min(s.safeTopBottom, cap), inside = min(s.insideMargin, cap)
-        let gap = s.gap, avoidGutter = s.avoidGutter
+        // Edge to edge: no margins, no gaps, and only layouts that fill their area.
+        let fill = s.fillSpread
+        let outer = fill ? 0 : min(s.safeOuter, cap), tb = fill ? 0 : min(s.safeTopBottom, cap)
+        let inside = fill ? 0 : min(s.insideMargin, cap)
+        let gap = fill ? 0 : s.gap, avoidGutter = s.avoidGutter
+        func block(_ a: [Double], in r: CGRect, gap: Double, limit: Int = 12) -> [Candidate] {
+            LayoutEngine.block(a, in: r, gap: gap, limit: limit, fillOnly: fill)
+        }
         let full = CGRect(x: outer, y: tb, width: W - 2 * outer, height: H - 2 * tb)
         let left = CGRect(x: outer, y: tb, width: pageW - outer - inside, height: H - 2 * tb)
         let right = CGRect(x: pageW + inside, y: tb, width: pageW - outer - inside, height: H - 2 * tb)
@@ -58,9 +64,12 @@ enum LayoutEngine {
         case .full: add(block(aspects, in: full, gap: gap, limit: limit), 0)
         case .both, .auto:
             if mode == .auto && (!avoidGutter || n == 1) {
-                add(block(aspects, in: full, gap: gap), avoidGutter ? 0.6 : 0)
+                // One photo filling the whole spread is the only way to leave no white space.
+                add(block(aspects, in: full, gap: gap), avoidGutter && !(fill && n == 1) ? 0.6 : 0)
             }
-            if n == 1 {
+            if n == 1 && fill && mode == .auto {
+                // Skip one-page layouts: they leave the other page empty.
+            } else if n == 1 {
                 add(block(aspects, in: right, gap: gap), 0.05)
                 add(block(aspects, in: left, gap: gap), 0.1)
             } else {
@@ -202,7 +211,8 @@ enum LayoutEngine {
     }
 
     /// Lays out photos to fill a single rectangle.
-    private static func block(_ aspects: [Double], in rect: CGRect, gap: Double, limit: Int = 12) -> [Candidate] {
+    private static func block(_ aspects: [Double], in rect: CGRect, gap: Double, limit: Int = 12,
+                              fillOnly: Bool = false) -> [Candidate] {
         let n = aspects.count
         guard n > 0, rect.width > 0, rect.height > 0 else { return [] }
         var trees: [Tree]
@@ -219,7 +229,7 @@ enum LayoutEngine {
         var cands: [Candidate] = []
         cands.reserveCapacity(trees.count * 3)
         for t in trees {
-            for blend in [0.0, 0.5, 1.0] {
+            for blend in fillOnly ? [0.0] : [0.0, 0.5, 1.0] {
                 let boxAspect = pow(t.aspect, blend) * pow(rectAspect, 1 - blend)
                 var box = rect
                 if boxAspect > rectAspect {
