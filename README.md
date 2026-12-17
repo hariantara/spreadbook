@@ -2,9 +2,31 @@
 
 A native macOS album designer for photographers: import photos, auto-design spreads, adjust, and export print-ready files.
 
+![Spreadbook: photo library with bins on the left, the spread editor with layout choices in the middle, album and spread settings on the right](docs/screenshots/main.png)
+
+**[Download the latest version](https://github.com/hariantara/spreadbook/releases/latest)** (macOS 14 or later, Apple Silicon and Intel). See [Installing an unsigned build](#installing-an-unsigned-build-for-testers) for the first launch.
+
+## Screenshots
+
+**Drag a photo onto another to swap them.** A preview follows the pointer and the frame it will swap with is highlighted.
+
+![Dragging a photo onto another frame on the spread to swap them](docs/screenshots/drag-to-swap.png)
+
+**Design each photo.** Resize with handles, set the exact position and size, and adjust scale, angle, opacity, border, corner radius and tone.
+
+![A selected photo with resize handles and the Photo panel with design and tone controls](docs/screenshots/photo-design.png)
+
+**Start a new album** from standard sizes, or enter your lab's exact specs in the Custom tab and save them as a preset.
+
+![The New Album window with square, landscape and portrait formats](docs/screenshots/new-album.png)
+
+**Export for print** as JPG, TIFF, PNG or one PDF, for all spreads or a range, optionally split into single pages.
+
+![The Export window with format, quality and spread range](docs/screenshots/export.png)
+
 ## Features
 
-- Import photos or whole folders (JPEG, HEIC, PNG, TIFF, and RAW: CR2/CR3/NEF/ARW/RAF/DNG…), sorted by capture time
+- Import photos or whole folders (JPEG, HEIC/HEIF, PNG, TIFF, WebP, and RAW: CR2, CR3, NEF, NRW, ARW, RAF, ORF, RW2, PEF, SRW, DNG), sorted by capture time
 - **Auto Design**: lays out all unused photos into spreads; photos stay off the center fold
 - **New Album** window: standard sizes (square, landscape, portrait in cm) or custom specs: DPI, units (in/cm/px), output size, first/last spread as single page, full spread layouts on/off, safe zone and trim (left/right, top/bottom, inside)
 - **Saved presets** for your lab's specs, with import/export to share them
@@ -19,8 +41,8 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - Per-photo design: crop preview, scale, angle, opacity, border (width and color), corner radius, brightness, contrast, saturation / black & white (applied in the export too)
 - Exact X / Y / W / H fields for the selected photo; alignment guides while dragging; rulers
 - Neighbouring spreads shown at the sides; drop photos after the last spread to start a new one; Spread Grid overview
-- Up to 60 layouts for each spread, click to apply (⌘L / ⇧⌘L to cycle)
-- **Pages**: put photos on both pages, the left or right page only, or across the whole spread
+- Up to 60 layouts for each spread (40 when it has a background photo), click to apply (⌘L / ⇧⌘L to cycle)
+- **Pages**: Auto (the default), both pages, the left or right page only, or across the whole spread
 - **Resize** with handles; photos next to it adjust and keep the same spacing (hold ⇧ to resize just one). ⌥-drag moves a frame. Edges snap to margins, the fold and other photos.
 - Drag photos onto a frame to replace it, or onto empty space to add; drag inside a frame to choose the crop; drag a photo out of its frame onto another one to swap them; zoom slider
 - Print-resolution warning (effective DPI) per photo
@@ -28,6 +50,24 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - Export window: choose a folder; JPG (adjustable quality), TIFF, PNG, or one PDF with a page per spread; all spreads or a range like `1, 2, 5-7`; optionally split into single pages named by page number. Files are at the chosen DPI in the album's color profile with trim included (e.g. 12×12 in album → 7275×3675 px at 300 DPI)
 - Save/Open `.spreadbook` projects, undo/redo, autosave restore
 - Runs fully offline, no server
+
+## Specifications
+
+What the app does is written down as behaviour specs with [OpenSpec](https://github.com/Fission-AI/OpenSpec), in [`openspec/specs/`](openspec/specs/):
+
+| Spec | Covers |
+|---|---|
+| [photo-library](openspec/specs/photo-library/spec.md) | Importing photos and folders, the Photos panel, bins |
+| [album-setup](openspec/specs/album-setup/spec.md) | New Album, album settings, presets, color profile and units |
+| [auto-design](openspec/specs/auto-design/spec.md) | Laying out unused photos into spreads automatically |
+| [spread-layouts](openspec/specs/spread-layouts/spec.md) | Layout choices, templates, Pages setting, managing spreads |
+| [spread-editing](openspec/specs/spread-editing/spec.md) | Adding, replacing, swapping, moving and resizing photos; backgrounds |
+| [photo-design](openspec/specs/photo-design/spec.md) | Crop, scale, angle, border, tone and print-resolution warnings |
+| [canvas-navigation](openspec/specs/canvas-navigation/spec.md) | Zoom, hand tool, switching spreads, rulers and guides |
+| [export](openspec/specs/export/spec.md) | Export formats, ranges, single pages, file names and pixel sizes |
+| [project-files](openspec/specs/project-files/spec.md) | Saving, opening, autosave and undo |
+
+Finished changes are kept in [`openspec/changes/archive/`](openspec/changes/archive/). To plan a new change, run `/opsx:propose "<idea>"` in Claude Code, or `openspec new change <name>`; check specs with `openspec validate --all --strict`.
 
 ## Build the DMG
 
@@ -60,3 +100,5 @@ Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Spreadbook.app`
 - `Sources/Exporter.swift`: full-resolution rendering, image and PDF writing
 - `Sources/ExportView.swift`: the Export window
 - `Sources/SpreadViews.swift`, `PhotoLibraryView.swift`, `InspectorView.swift`, `AlbumSettingsView.swift`: UI
+- `openspec/`: behaviour specs and the history of changes
+- `docs/screenshots/`: images used in this README

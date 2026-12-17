@@ -1,0 +1,41 @@
+schema: spec-driven
+
+context: |
+  Spreadbook is a native macOS app (macOS 14+) for designing printed photo albums.
+  It runs fully offline: no server, no account, no network calls.
+  Users are photographers sending files to print labs, so print output (DPI, trim,
+  safe zone, color profile) must stay exact; never change export pixel sizes silently.
+  Every editing action must be undoable with one ⌘Z.
+  Each release bumps MARKETING_VERSION and CURRENT_PROJECT_VERSION in project.yml,
+  is tagged vX.Y.Z, and ships a DMG built with scripts/build-dmg.sh on a GitHub release.
+
+# Project context (optional)
+# Add only constraints that should guide OpenSpec artifacts and workflows.
+# Include constraints an agent cannot infer by reading the code.
+# Keep general project documentation and discoverable codebase facts out.
+# Example:
+#   context: |
+#     Designs and tasks must cover Windows, macOS, and Linux
+#     Write all artifacts in Spanish
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
