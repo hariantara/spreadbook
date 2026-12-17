@@ -33,6 +33,7 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - **Album Info** panel, color profile (sRGB, Adobe RGB, Display P3) and units
 - Up to 14 photos per spread
 - **Select several photos** in the Photos panel: ⌘-click, ⇧-click, ⌘A, or drag a box across them. Drag the selection onto a spread (or the **+** in the spread strip) to add them all at once; press Delete to remove them from the album
+- **Resize several photos together**: ⌘-click photos on the spread, press ⌘A, or drag a box on empty space; then drag the handles on the box around them. The photos grow or shrink together while the gaps between them stay the same (⇧ on a corner keeps proportions); ⌥-drag moves the group; Delete removes them
 - **Fill the whole spread** (Album Preferences): edge-to-edge layouts with no margins or gaps, photos cropped to fill and run over the trim
 - Layout strip above the spread: **Match photo order**, **Rearrange photos**, and **My templates** (Save as Template)
 - Hand tool (toolbar, or press H; V for the select tool): drag the page left/right to go to the next/previous spread, or drag to move around when zoomed in. Two-finger or three-finger trackpad swipes and the mouse scroll wheel also switch spreads
@@ -51,7 +52,8 @@ A native macOS album designer for photographers: import photos, auto-design spre
 - Bins: each folder you drop or import becomes a bin in the Photos panel (e.g. "Ceremony 120", "Reception 85"); click a bin to see only its photos. Right-click to rename, show in Finder, or remove
 - Export window: choose a folder; JPG (adjustable quality), TIFF, PNG, or one PDF with a page per spread; all spreads or a range like `1, 2, 5-7`; optionally split into single pages named by page number. Files are at the chosen DPI in the album's color profile with trim included (e.g. 12×12 in album → 7275×3675 px at 300 DPI)
 - Save/Open `.spreadbook` projects, undo/redo, autosave restore
-- Runs fully offline, no server
+- **Automatic updates** (Sparkle): Spreadbook checks GitHub for new versions (Spreadbook → Check for Updates…, or automatically once a day if you allow it) and installs them with one click. Updates are signed, so only real Spreadbook releases are installed
+- Runs offline, no server or account; the only network use is the update check
 
 ## Specifications
 
@@ -68,6 +70,7 @@ What the app does is written down as behaviour specs with [OpenSpec](https://git
 | [canvas-navigation](openspec/specs/canvas-navigation/spec.md) | Zoom, hand tool, switching spreads, rulers and guides |
 | [export](openspec/specs/export/spec.md) | Export formats, ranges, single pages, file names and pixel sizes |
 | [project-files](openspec/specs/project-files/spec.md) | Saving, opening, autosave and undo |
+| [app-updates](openspec/specs/app-updates/spec.md) | Checking for and installing new versions (Sparkle) |
 
 Finished changes are kept in [`openspec/changes/archive/`](openspec/changes/archive/). To plan a new change, run `/opsx:propose "<idea>"` in Claude Code, or `openspec new change <name>`; check specs with `openspec validate --all --strict`.
 
@@ -86,6 +89,15 @@ xcrun notarytool store-credentials spreadbook --apple-id <apple-id> --team-id <T
 SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" NOTARY_PROFILE=spreadbook ./scripts/build-dmg.sh
 ```
 
+## Publishing a release
+
+1. Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `project.yml`, commit, and tag `vX.Y.Z`.
+2. `./scripts/build-dmg.sh`
+3. Write the release notes as a short HTML file, then `./scripts/make-appcast.sh dist/Spreadbook-X.Y.Z.dmg notes.html` → `dist/appcast.xml`
+4. Create the GitHub release `vX.Y.Z` with **both** `dist/Spreadbook-X.Y.Z.dmg` and `dist/appcast.xml` attached.
+
+The app reads `https://github.com/hariantara/spreadbook/releases/latest/download/appcast.xml`, so the newest release must have `appcast.xml`. Updates are signed with the Sparkle key in the maintainer's Keychain (made once with Sparkle's `generate_keys`). **Keep a backup** of it (`build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys -x <file>`, then store the file somewhere safe): without it, existing installs can't be sent updates.
+
 ## Installing an unsigned build (for testers)
 
 1. Open the DMG and drag **Spreadbook** into **Applications**.
@@ -97,7 +109,9 @@ Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Spreadbook.app`
 ## Code map
 
 - `Sources/LayoutEngine.swift`: automatic layout (guillotine splits, crop/whitespace scoring)
-- `Sources/FrameEditing.swift`: manual resize/move with linked edges and snapping
+- `Sources/FrameEditing.swift`: manual resize/move with linked edges and snapping; group resize that keeps gaps
+- `Sources/Updater.swift`: Sparkle updater and the Check for Updates… menu item
+- `scripts/make-appcast.sh`: signed Sparkle update feed for a release
 - `Sources/AlbumStore.swift`: app state, editing operations, undo, save/open, export
 - `Sources/Exporter.swift`: full-resolution rendering, image and PDF writing
 - `Sources/ExportView.swift`: the Export window

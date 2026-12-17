@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct SpreadbookApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = AlbumStore()
+    @StateObject private var updater = Updater()
 
     var body: some Scene {
         Window("Spreadbook", id: "main") {
@@ -21,7 +22,10 @@ struct SpreadbookApp: App {
                 .frame(minWidth: 1100, minHeight: 680)
         }
         .defaultSize(width: 1440, height: 900)
-        .commands { AppCommands(store: store) }
+        .commands {
+            AppCommands(store: store)
+            CommandGroup(after: .appInfo) { CheckForUpdatesButton(updater: updater) }
+        }
     }
 }
 

@@ -536,6 +536,10 @@ struct SpreadCanvas: View {
     let interactive: Bool
 
     @State private var resizeStart: [CGRect]?
+    // Box selection on empty canvas (screen points in the spread's space).
+    @State private var marqueeStart: CGPoint?
+    @State private var marqueeRect: CGRect?
+    @State private var marqueeBase: Set<UUID> = []
 
     /// Coordinate space of the spread, in screen points from its top-left corner.
     static let space = "SpreadCanvas"
@@ -555,6 +559,7 @@ struct SpreadCanvas: View {
                 .fill(Color(cgColor: s.background.cgColor))
                 .frame(width: size.width, height: size.height)
                 .onTapGesture { store.selectedPlacementID = nil; store.keyboardArea = .spread }
+                .gesture(marquee)
                 .allowsHitTesting(interactive)
 
             if let bg = spread.background, let photo = store.photo(bg.photoID) {
@@ -621,10 +626,28 @@ struct SpreadCanvas: View {
                 .position(x: size.width / 2, y: size.height / 2)
                 .allowsHitTesting(false)
 
-            if interactive, let selected = store.selectedPlacementID,
+            let group = interactive ? store.selectedFrameIndices(spread) : []
+            if group.count > 1, let box = FrameEditing.bounds(frames, group) {
+                // Several photos selected: one box around them, resized as a group.
+                Rectangle()
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .frame(width: box.width * scale, height: box.height * scale)
+                    .position(x: box.midX * scale, y: box.midY * scale)
+                    .allowsHitTesting(false)
+                groupHandles(box: box, indices: group, settings: s)
+            } else if interactive, let selected = store.selectedPlacementID,
                let index = spread.placements.firstIndex(where: { $0.id == selected }),
                frames.indices.contains(index) {
                 resizeHandles(frame: frames[index], index: index, settings: s)
+            }
+
+            if let r = marqueeRect {
+                Rectangle()
+                    .fill(Color.accentColor.opacity(0.12))
+                    .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1))
+                    .frame(width: r.width, height: r.height)
+                    .position(x: r.midX, y: r.midY)
+                    .allowsHitTesting(false)
             }
 
             // Drag-to-swap: highlight the target frame and float the dragged photo under the pointer
@@ -743,6 +766,64 @@ extension SpreadCanvas {
         }
     }
 
+    /// Handles on the box around several selected photos. Dragging one resizes the whole group;
+    /// hold ⇧ on a corner to keep its proportions.
+    @ViewBuilder
+    fileprivate func groupHandles(box: CGRect, indices: [Int], settings: AlbumSettings) -> some View {
+        ForEach(Self.handles, id: \.0.rawValue) { edges, anchor in
+            let x = (box.minX + box.width * anchor.x) * scale
+            let y = (box.minY + box.height * anchor.y) * scale
+            Rectangle()
+                .fill(Color.accentColor)
+                .overlay(Rectangle().strokeBorder(Color.white, lineWidth: 1.5))
+                .frame(width: 11, height: 11)
+                .contentShape(Rectangle().inset(by: -5))
+                .onHover { inside in
+                    if inside { Self.cursor(for: edges).push() } else { NSCursor.pop() }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            if resizeStart == nil { resizeStart = store.beginFrameEdit(spread.id) }
+                            guard let start = resizeStart else { return }
+                            let keepAspect = NSEvent.modifierFlags.contains(.shift)
+                            if let updated = FrameEditing.resizeGroup(start, indices: indices, edges: edges,
+                                                                      dx: value.translation.width / scale,
+                                                                      dy: value.translation.height / scale,
+                                                                      settings: settings, keepAspect: keepAspect) {
+                                store.setCustomFrames(spread.id, updated)
+                            }
+                        }
+                        .onEnded { _ in resizeStart = nil }
+                )
+                .position(x: x, y: y)
+        }
+    }
+
+    /// Drag across empty canvas to select the photos the box touches (⌘ or ⇧ adds to the selection).
+    fileprivate var marquee: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named(SpreadCanvas.space))
+            .onChanged { value in
+                guard interactive, scale > 0 else { return }
+                if marqueeStart == nil {
+                    marqueeStart = value.startLocation
+                    let mods = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                    marqueeBase = mods.contains(.command) || mods.contains(.shift) ? store.spreadSelection : []
+                    if store.selectedSpreadID != spread.id { store.selectSpread(spread.id) }
+                }
+                guard let start = marqueeStart else { return }
+                let r = CGRect(x: min(start.x, value.location.x), y: min(start.y, value.location.y),
+                               width: abs(value.location.x - start.x), height: abs(value.location.y - start.y))
+                marqueeRect = r
+                let inches = CGRect(x: r.minX / scale, y: r.minY / scale, width: r.width / scale, height: r.height / scale)
+                store.selectFrames(in: inches, on: spread, adding: marqueeBase)
+            }
+            .onEnded { _ in
+                marqueeStart = nil
+                marqueeRect = nil
+            }
+    }
+
     private static func cursor(for edges: FrameEdges) -> NSCursor {
         if edges == .left || edges == .right { return .resizeLeftRight }
         if edges == .top || edges == .bottom { return .resizeUpDown }
@@ -762,14 +843,14 @@ struct PlacementView: View {
     /// Every frame on the spread in canvas coordinates, used to find a drop target when swapping.
     var canvasFrames: [CGRect] = []
 
-    private enum DragMode { case crop(CGPoint), move([CGRect]), swap(CGPoint) }
+    private enum DragMode { case crop(CGPoint), move([CGRect]), moveGroup([CGRect], [Int]), swap(CGPoint) }
     @State private var dragMode: DragMode?
     @State private var isTargeted = false
 
     var body: some View {
         let ir = PlacementGeometry.imageRect(frame: size, imageAspect: photo.aspect,
                                              focusX: placement.focusX, focusY: placement.focusY, zoom: placement.zoom)
-        let selected = interactive && store.selectedPlacementID == placement.id
+        let selected = interactive && store.spreadSelection.contains(placement.id)
         let k = PlacementGeometry.coverScale(frame: size, image: ir.size, angleDegrees: placement.angle)
         let pixels = max(ir.width, ir.height) * k * (interactive ? 2 : 1.5)
         // Border and corner radius are in points (1/72 inch); `scale` is screen points per inch.
@@ -803,7 +884,10 @@ struct PlacementView: View {
                 Rectangle().strokeBorder(Color.accentColor, lineWidth: 3)
             }
         }
-        .onTapGesture { store.selectedPlacementID = placement.id }
+        .onTapGesture {
+            store.clickPlacement(placement.id, isBackground: index < 0,
+                                 modifiers: NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
+        }
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .named(SpreadCanvas.space))
                 .onChanged { value in
@@ -811,8 +895,13 @@ struct PlacementView: View {
                         store.selectedPlacementID = placement.id
                         // Option-drag moves the frame; a plain drag moves the photo inside it.
                         if index >= 0, NSEvent.modifierFlags.contains(.option), let frames = store.beginFrameEdit(spreadID) {
-                            dragMode = .move(frames)
-                            store.activeFrameIndex = index
+                            let group = store.selectedSpread.map { store.selectedFrameIndices($0) } ?? []
+                            if group.count > 1, group.contains(index) {
+                                dragMode = .moveGroup(frames, group)
+                            } else {
+                                dragMode = .move(frames)
+                                store.activeFrameIndex = index
+                            }
                         } else {
                             store.pushUndo()
                             dragMode = .crop(CGPoint(x: placement.focusX, y: placement.focusY))
@@ -845,6 +934,12 @@ struct PlacementView: View {
                                                       dx: value.translation.width / scale,
                                                       dy: value.translation.height / scale,
                                                       settings: store.project.settings)
+                        store.setCustomFrames(spreadID, moved)
+                    case .moveGroup(let frames, let group):
+                        let moved = FrameEditing.moveGroup(frames, indices: group,
+                                                           dx: value.translation.width / scale,
+                                                           dy: value.translation.height / scale,
+                                                           settings: store.project.settings)
                         store.setCustomFrames(spreadID, moved)
                     case nil:
                         break

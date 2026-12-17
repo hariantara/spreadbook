@@ -6,14 +6,26 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.5.3"
-    CURRENT_PROJECT_VERSION: "12"
+    MARKETING_VERSION: "0.6.0"
+    CURRENT_PROJECT_VERSION: "13"
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: "2.11.0"
 targets:
   Spreadbook:
     type: application
     platform: macOS
     sources:
       - Sources
+    dependencies:
+      - package: Sparkle
+    entitlements:
+      path: Supporting/Spreadbook.entitlements
+      properties:
+        # The app is ad-hoc signed while Sparkle.framework keeps its own signature; without this the
+        # hardened runtime refuses to load it ("different Team IDs").
+        com.apple.security.cs.disable-library-validation: true
     info:
       path: Supporting/Info.plist
       properties:
@@ -22,6 +34,9 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.photography
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        # Sparkle updates: the feed is the appcast.xml attached to the latest GitHub release.
+        SUFeedURL: https://github.com/hariantara/spreadbook/releases/latest/download/appcast.xml
+        SUPublicEDKey: A6DIJADKgnTYKUi18W1pyN11LdHfdD5u8cH2roK6sVo=
         NSHumanReadableCopyright: ""
     settings:
       base:

@@ -18,9 +18,19 @@ final class AlbumStore {
     static let maxZoom: CGFloat = 6
     /// Pointer tool in the editor: select and edit photos, or the hand to move around.
     var tool: EditorTool = .select
+    /// The main selected photo on the spread (the one the Photo panel shows).
     var selectedPlacementID: UUID? {
-        didSet { if selectedPlacementID != nil { keyboardArea = .spread } }
+        didSet {
+            if let id = selectedPlacementID {
+                keyboardArea = .spread
+                if !spreadSelection.contains(id) { spreadSelection = [id] }
+            } else if !spreadSelection.isEmpty {
+                spreadSelection = []
+            }
+        }
     }
+    /// Every selected photo on the current spread (several with ⌘-click, ⌘A or a box); includes the main one.
+    var spreadSelection: Set<UUID> = []
     /// Photos selected in the library (for dragging several at once, Delete and ⌘A).
     var librarySelection: Set<UUID> = []
     /// Where the last click was, so Delete knows whether it means library photos or the spread photo.
@@ -313,6 +323,14 @@ final class AlbumStore {
             _ = pid
             selectedPlacementID = nil
         }
+        if spreadSelection.count > 1, let spread = selectedSpread {
+            let ids = Set(spread.placements.map(\.id))
+            let kept = spreadSelection.intersection(ids)
+            if kept != spreadSelection {
+                spreadSelection = kept
+                if let main = selectedPlacementID, !kept.contains(main) { selectedPlacementID = kept.first }
+            }
+        }
         if !librarySelection.isEmpty {
             let kept = librarySelection.filter { photoIndex[$0] != nil }
             if kept.count != librarySelection.count { librarySelection = kept }
@@ -531,6 +549,73 @@ final class AlbumStore {
         return visibleLibraryPhotos.map(\.id).filter { librarySelection.contains($0) }
     }
 
+    // MARK: - Spread selection
+
+    /// Click: select only this photo. ⌘- or ⇧-click: add it to the selection or take it out.
+    func clickPlacement(_ id: UUID, isBackground: Bool, modifiers: NSEvent.ModifierFlags) {
+        keyboardArea = .spread
+        guard !isBackground, modifiers.contains(.command) || modifiers.contains(.shift) else {
+            selectedPlacementID = id
+            return
+        }
+        if spreadSelection.contains(id) {
+            spreadSelection.remove(id)
+            if selectedPlacementID == id || selectedPlacementID == nil {
+                selectedPlacementID = orderedSpreadSelection.first
+            }
+        } else {
+            // Backgrounds are never part of a group.
+            if let bg = selectedSpread?.background?.id { spreadSelection.remove(bg) }
+            spreadSelection.insert(id)
+            selectedPlacementID = id
+        }
+    }
+
+    /// Selected photos in frame order (without the background).
+    var orderedSpreadSelection: [UUID] {
+        (selectedSpread?.placements ?? []).map(\.id).filter { spreadSelection.contains($0) }
+    }
+
+    /// Frame indices of the selected photos on `spread`.
+    func selectedFrameIndices(_ spread: Spread) -> [Int] {
+        guard spread.id == selectedSpreadID else { return [] }
+        return spread.placements.indices.filter { spreadSelection.contains(spread.placements[$0].id) }
+    }
+
+    func selectAllOnSpread() {
+        guard let spread = selectedSpread, !spread.placements.isEmpty else { return }
+        keyboardArea = .spread
+        spreadSelection = Set(spread.placements.map(\.id))
+        if selectedPlacementID == nil || !spreadSelection.contains(selectedPlacementID!) {
+            selectedPlacementID = spread.placements.first?.id
+        }
+    }
+
+    /// Selects the photos whose frames touch `rect` (inches); with `adding`, keeps the current selection.
+    func selectFrames(in rect: CGRect, on spread: Spread, adding base: Set<UUID>) {
+        keyboardArea = .spread
+        let frames = self.frames(for: spread)
+        let hits = zip(spread.placements, frames).filter { $0.1.intersects(rect) }.map(\.0.id)
+        let next = base.union(hits)
+        spreadSelection = next
+        if next.isEmpty { selectedPlacementID = nil; return }
+        if let main = selectedPlacementID, next.contains(main) { return }
+        selectedPlacementID = spread.placements.first { next.contains($0.id) }?.id
+    }
+
+    /// Removes several photos from a spread as one undo step.
+    func removePlacements(spreadID: UUID, _ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        mutate { p in
+            guard let si = p.spreads.firstIndex(where: { $0.id == spreadID }) else { return }
+            if let bg = p.spreads[si].background, ids.contains(bg.id) { p.spreads[si].background = nil }
+            p.spreads[si].placements.removeAll { ids.contains($0.id) }
+            p.spreads[si].variant = 0
+            p.spreads[si].customFrames = nil
+        }
+        selectedPlacementID = nil
+    }
+
     // MARK: - Keyboard
 
     /// Delete and ⌘A act on the library or the spread, depending on where the user last clicked.
@@ -553,15 +638,20 @@ final class AlbumStore {
                 removePhotosFromLibrary(librarySelection)
                 return true
             }
+            if let spread = selectedSpread, spreadSelection.count > 1 {
+                removePlacements(spreadID: spread.id, spreadSelection)
+                return true
+            }
             if let spread = selectedSpread, let id = selectedPlacementID {
                 removePlacement(spreadID: spread.id, placementID: id)
                 return true
             }
             return false
         }
-        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "a", keyboardArea == .library {
-            selectAllLibraryPhotos()
-            return true
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
+            if keyboardArea == .library { selectAllLibraryPhotos(); return true }
+            if selectedSpread?.placements.isEmpty == false { selectAllOnSpread(); return true }
+            return false
         }
         return false
     }

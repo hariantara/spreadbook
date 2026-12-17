@@ -24,7 +24,7 @@ enum FrameEditing {
         guard frames.indices.contains(index) else { return nil }
         var minX = frames.map(\.minX), maxX = frames.map(\.maxX)
         var minY = frames.map(\.minY), maxY = frames.map(\.maxY)
-        let gap = CGFloat(s.gap)
+        let gap = CGFloat(s.effectiveGap)
         let spread = s.spreadSize
         let fold = spread.width / 2
         let target = frames[index]
@@ -70,7 +70,7 @@ enum FrameEditing {
         var f = frames[index].offsetBy(dx: dx, dy: dy)
         let g = guides(s)
         let others = frames.enumerated().filter { $0.offset != index }.map(\.element)
-        let gap = CGFloat(s.gap)
+        let gap = CGFloat(s.effectiveGap)
         let xs = g.xs + others.flatMap { [$0.minX, $0.maxX, $0.minX - gap, $0.maxX + gap] }
         let ys = g.ys + others.flatMap { [$0.minY, $0.maxY, $0.minY - gap, $0.maxY + gap] }
         f.origin.x += snapOffset(lo: f.minX, hi: f.maxX, lines: xs)
@@ -98,6 +98,109 @@ enum FrameEditing {
         // Edges of the spread itself aren't interesting.
         let w = s.spreadSize.width, h = s.spreadSize.height
         return (Array(Set(xs.filter { $0 > tol && $0 < w - tol })), Array(Set(ys.filter { $0 > tol && $0 < h - tol })))
+    }
+
+    // MARK: - Groups
+
+    /// The box around frames `indices`.
+    static func bounds(_ frames: [CGRect], _ indices: [Int]) -> CGRect? {
+        let rects = indices.filter { frames.indices.contains($0) }.map { frames[$0] }
+        guard var box = rects.first else { return nil }
+        for r in rects.dropFirst() { box = box.union(r) }
+        return box
+    }
+
+    /// Resizes the group of frames `indices` by dragging `edges` of the box around them by (dx, dy).
+    /// Every photo in the group grows or shrinks by the same factor while the gaps between them stay
+    /// the same width, so the arrangement is kept. Edges snap to margins, the fold and other photos.
+    /// With `keepAspect` (a corner handle with ⇧), the group keeps its proportions.
+    /// Returns nil if a frame would become too small or leave the spread.
+    static func resizeGroup(_ frames: [CGRect], indices: [Int], edges: FrameEdges, dx: CGFloat, dy: CGFloat,
+                            settings s: AlbumSettings, keepAspect: Bool) -> [CGRect]? {
+        let sel = indices.filter { frames.indices.contains($0) }
+        guard let box = bounds(frames, sel), box.width > 0, box.height > 0 else { return nil }
+        let gap = CGFloat(s.effectiveGap)
+        let spread = s.spreadSize
+        let g = guides(s)
+        let others = frames.indices.filter { !sel.contains($0) }.map { frames[$0] }
+        let xs = g.xs + others.flatMap { [$0.minX, $0.maxX, $0.minX - gap, $0.maxX + gap] }
+        let ys = g.ys + others.flatMap { [$0.minY, $0.maxY, $0.minY - gap, $0.maxY + gap] }
+
+        var minX = box.minX, maxX = box.maxX, minY = box.minY, maxY = box.maxY
+        if edges.contains(.left) { minX = snap(min(max(box.minX + dx, 0), box.maxX - minSize), to: xs) }
+        if edges.contains(.right) { maxX = snap(max(min(box.maxX + dx, spread.width), box.minX + minSize), to: xs) }
+        if edges.contains(.top) { minY = snap(min(max(box.minY + dy, 0), box.maxY - minSize), to: ys) }
+        if edges.contains(.bottom) { maxY = snap(max(min(box.maxY + dy, spread.height), box.minY + minSize), to: ys) }
+
+        let horizontal = edges.contains(.left) || edges.contains(.right)
+        let vertical = edges.contains(.top) || edges.contains(.bottom)
+        if keepAspect, horizontal, vertical {
+            // Follow the width; set the height from the box's proportions.
+            let h = (maxX - minX) * box.height / box.width
+            if edges.contains(.top) { minY = maxY - h } else { maxY = minY + h }
+        }
+
+        guard let xMap = axisMap(sel.map { frames[$0] }, lo: \.minX, hi: \.maxX,
+                                 from: (box.minX, box.maxX), to: (minX, maxX), gap: gap),
+              let yMap = axisMap(sel.map { frames[$0] }, lo: \.minY, hi: \.maxY,
+                                 from: (box.minY, box.maxY), to: (minY, maxY), gap: gap) else { return nil }
+
+        var result = frames
+        for (n, i) in sel.enumerated() {
+            let (x0, x1) = xMap[n], (y0, y1) = yMap[n]
+            let r = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+            guard r.width >= minSize, r.height >= minSize,
+                  r.minX >= -0.001, r.minY >= -0.001,
+                  r.maxX <= spread.width + 0.001, r.maxY <= spread.height + 0.001 else { return nil }
+            result[i] = r
+        }
+        return result
+    }
+
+    /// Moves the group of frames `indices` together, snapping the box around them.
+    static func moveGroup(_ frames: [CGRect], indices: [Int], dx: CGFloat, dy: CGFloat, settings s: AlbumSettings) -> [CGRect] {
+        let sel = indices.filter { frames.indices.contains($0) }
+        guard let box = bounds(frames, sel) else { return frames }
+        let gap = CGFloat(s.effectiveGap)
+        let g = guides(s)
+        let others = frames.indices.filter { !sel.contains($0) }.map { frames[$0] }
+        let xs = g.xs + others.flatMap { [$0.minX, $0.maxX, $0.minX - gap, $0.maxX + gap] }
+        let ys = g.ys + others.flatMap { [$0.minY, $0.maxY, $0.minY - gap, $0.maxY + gap] }
+        var moved = box.offsetBy(dx: dx, dy: dy)
+        moved.origin.x += snapOffset(lo: moved.minX, hi: moved.maxX, lines: xs)
+        moved.origin.y += snapOffset(lo: moved.minY, hi: moved.maxY, lines: ys)
+        let spread = s.spreadSize
+        moved.origin.x = min(max(moved.origin.x, 0), spread.width - moved.width)
+        moved.origin.y = min(max(moved.origin.y, 0), spread.height - moved.height)
+        let ox = moved.minX - box.minX, oy = moved.minY - box.minY
+        var result = frames
+        for i in sel { result[i] = frames[i].offsetBy(dx: ox, dy: oy) }
+        return result
+    }
+
+    /// New (lo, hi) for each rect along one axis when the group's extent changes from `from` to `to`.
+    /// Each rect counts the gaps to its left (or above it); those keep their width and everything
+    /// else scales by one factor.
+    private static func axisMap(_ rects: [CGRect], lo: KeyPath<CGRect, CGFloat>, hi: KeyPath<CGRect, CGFloat>,
+                                from: (CGFloat, CGFloat), to: (CGFloat, CGFloat), gap: CGFloat) -> [(CGFloat, CGFloat)]? {
+        let tol: CGFloat = 0.03
+        var gaps = Array(repeating: 0, count: rects.count)
+        for i in rects.indices.sorted(by: { rects[$0][keyPath: lo] < rects[$1][keyPath: lo] }) {
+            for j in rects.indices where j != i && rects[j][keyPath: hi] <= rects[i][keyPath: lo] + tol {
+                let adjacentGap = gap > 0.001 && abs(rects[i][keyPath: lo] - rects[j][keyPath: hi] - gap) < tol
+                gaps[i] = max(gaps[i], gaps[j] + (adjacentGap ? 1 : 0))
+            }
+        }
+        let total = CGFloat(gaps.max() ?? 0) * gap
+        let content = (from.1 - from.0) - total
+        let newContent = (to.1 - to.0) - total
+        guard content > 0.01, newContent > 0.01 else { return nil }
+        let f = newContent / content
+        return rects.indices.map { i in
+            let fixed = CGFloat(gaps[i]) * gap
+            let a = to.0 + (rects[i][keyPath: lo] - from.0 - fixed) * f + fixed
+            return (a, a + (rects[i][keyPath: hi] - rects[i][keyPath: lo]) * f)
+        }
     }
 
     // MARK: - Helpers
@@ -131,7 +234,7 @@ enum FrameEditing {
         }
     }
 
-    private static func guides(_ s: AlbumSettings) -> (xs: [CGFloat], ys: [CGFloat]) {
+    static func guides(_ s: AlbumSettings) -> (xs: [CGFloat], ys: [CGFloat]) {
         let w = s.spreadSize.width, h = s.spreadSize.height
         let outer = CGFloat(s.safeOuter), tb = CGFloat(s.safeTopBottom), inside = CGFloat(s.insideMargin)
         let fold = w / 2

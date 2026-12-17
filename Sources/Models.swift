@@ -254,6 +254,9 @@ struct AlbumSettings: Codable, Hashable {
 
     var spreadSize: CGSize { CGSize(width: pageWidth * 2, height: pageHeight) }
 
+    /// The space actually left between photos (none when the spread is filled edge to edge).
+    var effectiveGap: Double { fillSpread ? 0 : gap }
+
     /// Size of the exported spread file, trim included.
     var outputWidth: Double { pageWidth * 2 + trimOuter * 2 }
     var outputHeight: Double { pageHeight + trimTopBottom * 2 }

@@ -26,5 +26,9 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
+	<key>SUFeedURL</key>
+	<string>https://github.com/hariantara/spreadbook/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>A6DIJADKgnTYKUi18W1pyN11LdHfdD5u8cH2roK6sVo=</string>
 </dict>
 </plist>

@@ -2,12 +2,16 @@ schema: spec-driven
 
 context: |
   Spreadbook is a native macOS app (macOS 14+) for designing printed photo albums.
-  It runs fully offline: no server, no account, no network calls.
+  It runs offline: no server, no account. The only network use is Sparkle checking
+  the GitHub release feed for updates (the user can turn automatic checks off).
   Users are photographers sending files to print labs, so print output (DPI, trim,
   safe zone, color profile) must stay exact; never change export pixel sizes silently.
   Every editing action must be undoable with one ⌘Z.
   Each release bumps MARKETING_VERSION and CURRENT_PROJECT_VERSION in project.yml,
-  is tagged vX.Y.Z, and ships a DMG built with scripts/build-dmg.sh on a GitHub release.
+  is tagged vX.Y.Z, and ships a DMG built with scripts/build-dmg.sh on a GitHub release
+  together with appcast.xml from scripts/make-appcast.sh (signed with the Sparkle EdDSA key
+  in the maintainer's Keychain). Every release must include appcast.xml or users won't be offered it.
+  Commits carry no Claude co-author line.
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.

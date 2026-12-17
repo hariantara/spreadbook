@@ -120,6 +120,13 @@ struct InspectorView: View {
                 Text("\(spread.placements.count) of \(Spread.maxPhotos) photos")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                let picked = store.selectedFrameIndices(spread).count
+                if picked > 1 {
+                    Text("\(picked) photos selected. Drag the handles on the box around them to resize them together (⇧ on a corner keeps proportions); ⌥-drag one to move them all; Delete removes them.")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
                     Button("Move Left") { store.moveSpread(spread.id, by: -1) }
                         .disabled(index == 0)
@@ -323,6 +330,7 @@ struct InspectorView: View {
                 Text("• Click a photo to select it. Drag inside it to choose the crop.")
                 Text("• Drag the square handles to resize. Photos next to it adjust too; hold ⇧ to resize only this one.")
                 Text("• ⌥-drag a photo to move its frame.")
+                Text("• ⌘-click photos on the spread, press ⌘A, or drag a box on empty space to select several; drag the box handles to resize them together.")
                 Text("• Drag a photo onto another one on the spread to swap them.")
                 Text("• Drag photos from the left onto a frame to replace it, or onto empty space to add.")
                 Text("• In the library, ⌘-click, ⇧-click, ⌘A or drag a box to select several photos, then drag them onto a spread. Delete removes them from the album.")
